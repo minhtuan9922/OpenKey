@@ -70,7 +70,7 @@ Pane {
                 offline: "Chưa đọc danh sách bộ gõ.", loading: "Đang đọc từ Fcitx5…", applying: "Đang chuyển và đọc lại để xác nhận…",
                 loaded: "Đã đọc nhóm Fcitx5 hiện tại.", confirmed: "Đã xác nhận bộ gõ được chọn từ Fcitx5.",
                 unavailable: "Không kết nối được Fcitx5 đang chạy. Không tự khởi động daemon.",
-                "not-configured": "Kiểu gõ chưa có trong nhóm hiện tại. Thêm trong cấu hình Fcitx5 rồi Đọc lại.",
+                "not-configured": "OpenKey chưa có trong nhóm hiện tại. Thêm \"OpenKey\" trong cấu hình Fcitx5 rồi Đọc lại.",
                 conflict: "Nhóm hoặc bộ gõ đã đổi ở nơi khác. Đọc lại trước khi chọn tiếp.",
                 unconfirmed: "Chưa xác nhận chuyển bộ gõ. Đọc lại trước khi thử tiếp; không tự gửi lại.",
                 invalid: "Lựa chọn không hợp lệ.", error: "Không đọc được phản hồi tương thích từ Fcitx5."
@@ -99,7 +99,7 @@ Pane {
         Label { Layout.fillWidth: true; text: card.backupStatus; wrapMode: Text.Wrap; color: card.uiPalette.muted }
         Label {
             Layout.fillWidth: true; wrapMode: Text.Wrap; color: card.uiPalette.muted
-            text: "Danh sách chỉ gồm các kiểu đã thêm vào nhóm Fcitx5 hiện tại. Nếu thiếu Simple Telex, mở Fcitx5 Configuration → Input Method → Add, bỏ Only Show Current Language rồi thêm OpenKey Simple Telex 1/2.\n\nLựa chọn được gửi khi nhấn Chuyển bộ gõ. Trạng thái thuộc context gần nhất do Fcitx5 quản lý; ứng dụng có cấu hình giữ bộ gõ riêng có thể khôi phục lựa chọn khác khi nhận focus."
+            text: "Telex, VNI, Simple Telex 1/2 cùng thuộc một bộ gõ Fcitx5 tên \"OpenKey\"; kiểu gõ là cài đặt của OpenKey, đổi được ở đây, trong fcitx5-configtool hoặc menu biểu tượng Fcitx5/OpenKey. Nếu danh sách trống, mở Fcitx5 Configuration → Input Method → Add, bỏ Only Show Current Language rồi thêm OpenKey.\n\nLựa chọn được gửi khi nhấn Chuyển bộ gõ. Trạng thái thuộc context gần nhất do Fcitx5 quản lý; ứng dụng có cấu hình giữ bộ gõ riêng có thể khôi phục lựa chọn khác khi nhận focus."
         }
     }
 }

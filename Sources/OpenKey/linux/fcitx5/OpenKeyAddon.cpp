@@ -13,6 +13,7 @@
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/capabilityflags.h>
 #include <fcitx-utils/key.h>
+#include <fcitx/action.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/inputcontext.h>
@@ -23,11 +24,67 @@
 #include <fcitx/inputmethodgroup.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <fcitx/menu.h>
+#include <fcitx/statusarea.h>
 #include <fcitx/text.h>
+#include <fcitx/userinterface.h>
+#include <fcitx/userinterfacemanager.h>
 
 namespace {
 FCITX_CONFIG_ENUM(InputStyle, Preedit, Direct, CommitOnly, NativeDirect);
+// One Fcitx input method ("openkey"); the typing method is a setting.
+FCITX_CONFIG_ENUM(InputType, Telex, VNI, SimpleTelex1, SimpleTelex2);
+constexpr const char* UnifiedInputMethod = "openkey";
+constexpr InputType AllInputTypes[] = {InputType::Telex, InputType::VNI, InputType::SimpleTelex1, InputType::SimpleTelex2};
+constexpr InputStyle AllInputStyles[] = {InputStyle::Preedit, InputStyle::Direct, InputStyle::CommitOnly, InputStyle::NativeDirect};
+int engineMode(InputType type) {
+    switch (type) {
+    case InputType::VNI: return vVNI;
+    case InputType::SimpleTelex1: return vSimpleTelex1;
+    case InputType::SimpleTelex2: return vSimpleTelex2;
+    default: return vTelex;
+    }
+}
+// Stable per-application memory / status token. These were the Fcitx IM
+// names before 0.2.52; keeping them keeps old memory files and backups valid.
+const char* typeToken(InputType type) {
+    switch (type) {
+    case InputType::VNI: return "openkey-vni";
+    case InputType::SimpleTelex1: return "openkey-simple-telex1";
+    case InputType::SimpleTelex2: return "openkey-simple-telex2";
+    default: return "openkey-telex";
+    }
+}
+std::optional<InputType> typeFromToken(const std::string& token) {
+    for (auto type : AllInputTypes) if (token == typeToken(type)) return type;
+    return std::nullopt;
+}
+const char* typeName(InputType type) {
+    switch (type) {
+    case InputType::VNI: return "VNI";
+    case InputType::SimpleTelex1: return "Simple Telex 1";
+    case InputType::SimpleTelex2: return "Simple Telex 2";
+    default: return "Telex";
+    }
+}
+const char* typeLabel(InputType type) {
+    switch (type) {
+    case InputType::VNI: return "N";
+    case InputType::SimpleTelex1: return "S1";
+    case InputType::SimpleTelex2: return "S2";
+    default: return "T";
+    }
+}
+const char* styleName(InputStyle style) {
+    switch (style) {
+    case InputStyle::Direct: return "Direct";
+    case InputStyle::CommitOnly: return "CommitOnly";
+    case InputStyle::NativeDirect: return "NativeDirect";
+    default: return "Preedit";
+    }
+}
 FCITX_CONFIGURATION(InputConfig,
+    fcitx::Option<InputType> inputType{this, "InputType", "Kiểu gõ / Typing method", InputType::Telex};
     fcitx::Option<InputStyle> style{this, "InputStyle", "Chế độ gõ / Input style", InputStyle::Preedit};
     fcitx::Option<bool> terminalDeleteFix{this, "TerminalDeleteFix", "Sửa dấu trong terminal VS Code/Cursor bằng DEL (thử nghiệm)", false};
     fcitx::Option<bool> diagnostics{this, "DirectDiagnostics", "Direct diagnostics (no text content)", false};
@@ -208,6 +265,7 @@ struct State : fcitx::InputContextProperty {
     std::optional<openkey::Composition> previousWord;
     std::string trailingSpaces;
     openkey::DirectInput tracker;
+    bool followsInputType = false; // activated as the unified "openkey" method
     bool direct = false;
     bool bypass = false;
     bool emitting = false;
@@ -270,7 +328,7 @@ bool nativeResetStillHere(const State& state, const std::optional<openkey::Snaps
     return nativeSuffixElsewhere(openkey::codepoints(state.placed), *snapshot);
 }
 
-class OpenKeyAddon : public fcitx::InputMethodEngine {
+class OpenKeyAddon : public fcitx::InputMethodEngineV2 {
 public:
     explicit OpenKeyAddon(fcitx::Instance* instance) : instance_(instance),
         gnomeBridge_(instance->eventLoop(), [this] { bridgeFocus_.reset(); ++memoryEpoch_; }) {
@@ -278,6 +336,7 @@ public:
         fcitx::readAsIni(config_, "conf/openkey.conf");
         openkey::ApplicationRules::parse(*config_.applicationRules, appRules_);
         loadApplicationMemory();
+        setupActions();
         memoryWatchers_.push_back(instance->watchEvent(fcitx::EventType::InputContextFocusIn,
             fcitx::EventWatcherPhase::PostInputMethod, [this](fcitx::Event& event) {
                 auto* ic = static_cast<fcitx::InputContextEvent&>(event).inputContext();
@@ -303,9 +362,13 @@ public:
             }));
         for (auto type : {fcitx::EventType::InputContextFocusOut, fcitx::EventType::InputContextDestroyed}) {
             memoryWatchers_.push_back(instance->watchEvent(type, fcitx::EventWatcherPhase::PreInputMethod,
-                [this](fcitx::Event& event) {
-                    if (static_cast<fcitx::InputContextEvent&>(event).inputContext() == memoryFocus_)
-                        resetMemoryFocus();
+                [this, type](fcitx::Event& event) {
+                    auto* ic = static_cast<fcitx::InputContextEvent&>(event).inputContext();
+                    if (ic == memoryFocus_) resetMemoryFocus();
+                    if (type == fcitx::EventType::InputContextDestroyed && ic == lastMemoryContext_) {
+                        lastMemoryContext_ = nullptr;
+                        lastMemoryKey_.clear();
+                    }
                 }));
         }
         memoryWatchers_.push_back(instance->watchEvent(fcitx::EventType::InputContextSwitchInputMethod,
@@ -477,6 +540,18 @@ public:
     }
 
     const fcitx::Configuration* getConfig() const override { return &config_; }
+    // Unified "openkey" follows InputType. Pre-0.2.52 descriptor names (only
+    // if a user kept one by hand) keep their fixed method; others are Telex.
+    InputType entryType(const fcitx::InputMethodEntry& entry) const {
+        if (entry.uniqueName() == UnifiedInputMethod) return *config_.inputType;
+        return typeFromToken(entry.uniqueName()).value_or(InputType::Telex);
+    }
+    std::string subMode(const fcitx::InputMethodEntry& entry, fcitx::InputContext&) override {
+        return typeName(entryType(entry));
+    }
+    std::string subModeLabelImpl(const fcitx::InputMethodEntry& entry, fcitx::InputContext&) override {
+        return typeLabel(entryType(entry));
+    }
     const fcitx::Configuration* getSubConfig(const std::string& path) const override {
         if (path != "application-memory") return nullptr;
         memoryView_.entries.setValue(applicationMemory_.encode());
@@ -505,6 +580,13 @@ public:
         applicationMemory_ = std::move(next);
     }
     void setConfig(const fcitx::RawConfig& raw) override {
+        // Fcitx resets an option it cannot parse; an unknown typing method must
+        // leave the current one (and the file) untouched instead.
+        if (const auto* type = raw.valueByPath("InputType")) {
+            if (std::none_of(std::begin(AllInputTypes), std::end(AllInputTypes), [type](InputType known) {
+                    return *type == rawValue([known](InputConfig& c) { c.inputType.setValue(known); }, "InputType"); }))
+                return;
+        }
         const auto previous = config_;
         config_.load(raw, true);
         openkey::MacroTable::Entries checkedMacros;
@@ -516,6 +598,8 @@ public:
         }
         if (compositionConfigChanged(previous)) finishContexts();
         openkey::ApplicationRules::parse(*config_.applicationRules, appRules_);
+        const bool typeChanged = *previous.inputType != *config_.inputType;
+        if (typeChanged) applyInputType();
         // Keep future/third-party keys when applying a partial settings update.
         if (*previous.rememberApplication != *config_.rememberApplication || *previous.gnomeIdentity != *config_.gnomeIdentity) {
             resetMemoryFocus();
@@ -534,6 +618,10 @@ public:
         config_.save(saved);
         if (!fcitx::safeSaveAsIni(saved, "conf/openkey.conf"))
             FCITX_WARN() << "OpenKey could not save configuration";
+        // An explicit choice (tray menu, configtool, OpenKey settings) is the
+        // focused application's new preference when per-app memory is on.
+        if (typeChanged) rememberUserChoice();
+        refreshActions();
     }
     void reloadConfig() override {
         const auto previous = config_;
@@ -544,6 +632,8 @@ public:
             !openkey::ApplicationRules::parse(*config_.applicationRules, rules)) { config_ = previous; return; }
         if (compositionConfigChanged(previous)) finishContexts();
         openkey::ApplicationRules::parse(*config_.applicationRules, appRules_);
+        if (*previous.inputType != *config_.inputType) applyInputType();
+        refreshActions();
         loadApplicationMemory();
         if (*previous.rememberApplication != *config_.rememberApplication || *previous.gnomeIdentity != *config_.gnomeIdentity) {
             resetMemoryFocus();
@@ -562,11 +652,15 @@ public:
         // previous method would swallow every following key.
         state->recovery.clear();
         clearDirect(*state);
-        state->composition = openkey::Composition(entry.uniqueName() == "openkey-vni" ? vVNI :
-            entry.uniqueName() == "openkey-simple-telex1" ? vSimpleTelex1 :
-            entry.uniqueName() == "openkey-simple-telex2" ? vSimpleTelex2 : vTelex,
-                                                  compositionOptions());
+        state->followsInputType = entry.uniqueName() == UnifiedInputMethod;
+        state->composition = openkey::Composition(engineMode(entryType(entry)), compositionOptions());
         auto* ic = event.inputContext();
+        if (state->followsInputType) {
+            ic->statusArea().removeAction(typeAction_.get());
+            ic->statusArea().removeAction(styleAction_.get());
+            ic->statusArea().addAction(fcitx::StatusGroup::InputMethod, typeAction_.get());
+            ic->statusArea().addAction(fcitx::StatusGroup::InputMethod, styleAction_.get());
+        }
         // Some clients (Chrome address bar, Qt) ignore the first IM edit until a
         // preedit/focus handshake. Send an empty client preedit when Direct.
         if (styleFor(ic) == InputStyle::Direct &&
@@ -1827,13 +1921,52 @@ private:
         return {};
     }
     void restoreApplication(fcitx::InputContext* ic) {
+        noteMemoryContext(ic);
         const auto target = applicationMemory_.lookup(memoryProgram(ic));
-        if (!target.empty() && target != instance_->inputMethod(ic) && methodInGroup(target)) {
-            restoringMemory_ = true;
-            instance_->setCurrentInputMethod(ic, target, true);
-            restoringMemory_ = false;
+        if (target.empty()) { rememberApplication(ic); return; }
+        if (methodInGroup(target)) {
+            // English, or a legacy per-method entry still present in the group.
+            if (target != instance_->inputMethod(ic)) {
+                restoringMemory_ = true;
+                instance_->setCurrentInputMethod(ic, target, true);
+                restoringMemory_ = false;
+            }
+            return;
         }
-        if (target.empty()) rememberApplication(ic);
+        const auto type = typeFromToken(target);
+        if (!type || !methodInGroup(UnifiedInputMethod)) return; // never add methods to the group
+        restoringMemory_ = true;
+        // Type first: activation then builds the right engine directly.
+        setInputType(*type);
+        if (instance_->inputMethod(ic) != UnifiedInputMethod)
+            instance_->setCurrentInputMethod(ic, UnifiedInputMethod, true);
+        restoringMemory_ = false;
+    }
+    // Memory value for the method active in ic: "keyboard-us", or the typing
+    // method token when the unified OpenKey method is active.
+    std::string memoryToken(fcitx::InputContext* ic) const {
+        const auto method = instance_->inputMethod(ic);
+        return method == UnifiedInputMethod ? std::string(typeToken(*config_.inputType)) : method;
+    }
+    void noteMemoryContext(fcitx::InputContext* ic) {
+        if (!memoryEligible(ic)) return;
+        lastMemoryContext_ = ic;
+        lastMemoryKey_ = memoryProgram(ic);
+    }
+    void saveApplicationMemory() {
+        ApplicationMemoryConfig saved;
+        saved.entries.setValue(applicationMemory_.encode());
+        if (!fcitx::safeSaveAsIni(saved, "conf/openkey-app-memory.conf"))
+            FCITX_WARN() << "OpenKey could not save application input method memory";
+    }
+    // Opening a panel menu can focus the application out first. Attribute the
+    // choice to the last application that was eligible for memory.
+    void rememberUserChoice() {
+        if (!*config_.rememberApplication || restoringMemory_) return;
+        if (memoryEligible(memoryFocus_)) { rememberApplication(memoryFocus_); return; }
+        if (!lastMemoryContext_ || lastMemoryKey_.empty() ||
+            instance_->inputMethod(lastMemoryContext_) != UnifiedInputMethod) return;
+        if (applicationMemory_.remember(lastMemoryKey_, memoryToken(lastMemoryContext_))) saveApplicationMemory();
     }
     bool baseMemoryEligible(fcitx::InputContext* ic) const {
         return *config_.rememberApplication && ic && ic->hasFocus() &&
@@ -1849,12 +1982,112 @@ private:
     }
     void rememberApplication(fcitx::InputContext* ic) {
         if (!memoryEligible(ic)) return;
-        const auto method = instance_->inputMethod(ic);
-        if (!applicationMemory_.remember(memoryProgram(ic), method)) return;
-        ApplicationMemoryConfig saved;
-        saved.entries.setValue(applicationMemory_.encode());
-        if (!fcitx::safeSaveAsIni(saved, "conf/openkey-app-memory.conf"))
-            FCITX_WARN() << "OpenKey could not save application input method memory";
+        noteMemoryContext(ic);
+        if (!applicationMemory_.remember(memoryProgram(ic), memoryToken(ic))) return;
+        saveApplicationMemory();
+    }
+
+    // ---- Typing method / input style actions (Fcitx tray, GNOME kimpanel) ----
+    std::unique_ptr<fcitx::SimpleAction> typeAction_, styleAction_;
+    std::vector<std::unique_ptr<fcitx::SimpleAction>> typeItems_, styleItems_;
+    std::unique_ptr<fcitx::Menu> typeMenu_, styleMenu_;
+    fcitx::InputContext* lastMemoryContext_ = nullptr; // compared only; cleared on destroy
+    std::string lastMemoryKey_;
+
+    void setupActions() {
+        auto& ui = instance_->userInterfaceManager();
+        typeAction_ = std::make_unique<fcitx::SimpleAction>();
+        typeAction_->setIcon("input-keyboard");
+        typeMenu_ = std::make_unique<fcitx::Menu>();
+        typeAction_->setMenu(typeMenu_.get());
+        ui.registerAction("openkey-input-type", typeAction_.get());
+        for (auto type : AllInputTypes) {
+            auto item = std::make_unique<fcitx::SimpleAction>();
+            item->setShortText(typeName(type));
+            item->setCheckable(true);
+            item->connect<fcitx::SimpleAction::Activated>([this, type](fcitx::InputContext*) {
+                fcitx::RawConfig patch;
+                patch.setValueByPath("InputType", rawValue([type](InputConfig& c) { c.inputType.setValue(type); }, "InputType"));
+                setConfig(patch);
+            });
+            ui.registerAction(std::string("openkey-input-type-") + (typeToken(type) + 8), item.get());
+            typeMenu_->addAction(item.get());
+            typeItems_.push_back(std::move(item));
+        }
+        styleAction_ = std::make_unique<fcitx::SimpleAction>();
+        styleAction_->setIcon("preferences-desktop-keyboard");
+        styleMenu_ = std::make_unique<fcitx::Menu>();
+        styleAction_->setMenu(styleMenu_.get());
+        ui.registerAction("openkey-input-style", styleAction_.get());
+        for (auto style : AllInputStyles) {
+            auto item = std::make_unique<fcitx::SimpleAction>();
+            item->setShortText(styleName(style));
+            item->setCheckable(true);
+            item->connect<fcitx::SimpleAction::Activated>([this, style](fcitx::InputContext*) {
+                fcitx::RawConfig patch;
+                patch.setValueByPath("InputStyle", styleName(style));
+                setConfig(patch);
+            });
+            ui.registerAction(std::string("openkey-input-style-") + styleName(style), item.get());
+            styleMenu_->addAction(item.get());
+            styleItems_.push_back(std::move(item));
+        }
+        refreshActions();
+    }
+    template <typename Setter>
+    static std::string rawValue(Setter setter, const char* key) {
+        InputConfig copy;
+        setter(copy);
+        fcitx::RawConfig raw;
+        copy.save(raw);
+        const auto* value = raw.valueByPath(key);
+        return value ? *value : std::string();
+    }
+    void refreshActions() {
+        if (!typeAction_) return;
+        const auto type = *config_.inputType;
+        typeAction_->setShortText(typeName(type));
+        typeAction_->setLongText(std::string("Kiểu gõ OpenKey: ") + typeName(type));
+        for (std::size_t i = 0; i < typeItems_.size(); ++i) typeItems_[i]->setChecked(AllInputTypes[i] == type);
+        styleAction_->setShortText(styleName(*config_.style));
+        styleAction_->setLongText(std::string("Chế độ nhập OpenKey: ") + styleName(*config_.style));
+        for (std::size_t i = 0; i < styleItems_.size(); ++i) styleItems_[i]->setChecked(AllInputStyles[i] == *config_.style);
+        instance_->inputContextManager().foreach([this](fcitx::InputContext* ic) {
+            if (!ic->propertyFor(&factory_)->followsInputType || !ic->propertyFor(&factory_)->active) return true;
+            typeAction_->update(ic);
+            for (auto& item : typeItems_) item->update(ic);
+            styleAction_->update(ic);
+            for (auto& item : styleItems_) item->update(ic);
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+            return true;
+        });
+    }
+    // Finish every in-flight word with the old method (commit preedit, keep
+    // Direct text as typed), then rebuild unified contexts with the new one.
+    void applyInputType() {
+        finishContexts();
+        instance_->inputContextManager().foreach([this](fcitx::InputContext* ic) {
+            auto& state = *ic->propertyFor(&factory_);
+            if (!state.active || !state.followsInputType) return true;
+            clearDirect(state);
+            state.recovery.clear();
+            state.composition = openkey::Composition(engineMode(*config_.inputType), compositionOptions());
+            update(ic);
+            return true;
+        });
+    }
+    // Runtime + persisted change without treating it as a new user choice
+    // (per-application restore).
+    void setInputType(InputType type) {
+        if (*config_.inputType == type) return;
+        config_.inputType.setValue(type);
+        applyInputType();
+        fcitx::RawConfig saved;
+        fcitx::readAsIni(saved, "conf/openkey.conf");
+        saved.setValueByPath("InputType", rawValue([type](InputConfig& c) { c.inputType.setValue(type); }, "InputType"));
+        if (!fcitx::safeSaveAsIni(saved, "conf/openkey.conf"))
+            FCITX_WARN() << "OpenKey could not save typing method";
+        refreshActions();
     }
     void loadApplicationMemory() {
         ApplicationMemoryConfig saved;

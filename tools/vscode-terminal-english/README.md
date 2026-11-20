@@ -44,7 +44,7 @@ không ép layout bàn phím sang US nếu hệ thống đang dùng layout khác
   Không dùng activeTerminal làm bằng chứng ô terminal đang focus. Bấm chuột,
   phím focus khác hoặc chuyển tab terminal có thể làm mất chu kỳ khôi phục;
   chọn EN/VI thủ công nếu cần. Lệnh vào terminal mới bỏ snapshot cũ.
-- Chỉ tự khôi phục `openkey-telex`/`openkey-vni`; IM khác đang active thì từ
+- Chỉ tự khôi phục `openkey` (bộ gõ gộp, addon 0.2.52+) hoặc `openkey-telex`/`openkey-vni` cũ; IM khác đang active thì từ
   chối chuyển. Nếu bạn bật/chọn IM trong terminal hoặc editor đã có IM khác,
   extension không ép ghi đè. Không theo dõi mọi thay đổi EN/VI ở nền.
 - Cửa sổ mất focus, terminal đích đóng, đổi setting hoặc unload sẽ quên

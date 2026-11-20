@@ -2,12 +2,26 @@
 #include <QDBusArgument>
 #include <QDBusPendingCallWatcher>
 #include <QDBusServiceWatcher>
+#include <QDBusVariant>
+#include <QVariantMap>
 #include <QSet>
 #include <QJsonDocument>
 #include <QJsonObject>
 namespace {
 const QString service = "org.fcitx.Fcitx5";
 const QStringList allowed{"openkey-telex", "openkey-vni", "openkey-simple-telex1", "openkey-simple-telex2", "keyboard-us"};
+const QString unified = "openkey";
+const QString addonConfig = "fcitx://config/addon/openkey";
+// Token <-> addon InputType value.
+const QStringList tokens{"openkey-telex", "openkey-vni", "openkey-simple-telex1", "openkey-simple-telex2"};
+const QStringList types{"Telex", "VNI", "SimpleTelex1", "SimpleTelex2"};
+QVariantMap configMap(const QVariant& value) {
+    const auto inner = value.metaType() == QMetaType::fromType<QDBusVariant>() ? value.value<QDBusVariant>().variant() : value;
+    if (inner.metaType() == QMetaType::fromType<QVariantMap>()) return inner.toMap();
+    if (inner.metaType() != QMetaType::fromType<QDBusArgument>()) return {};
+    const auto arg = inner.value<QDBusArgument>();
+    return arg.currentSignature() == "a{sv}" ? qdbus_cast<QVariantMap>(arg) : QVariantMap();
+}
 QString textReply(const QDBusMessage& reply) {
     return reply.type() == QDBusMessage::ReplyMessage && reply.signature() == "s" && reply.arguments().size() == 1 ?
         reply.arguments().first().toString() : QString();
@@ -60,7 +74,8 @@ void InputMethodController::read(std::function<void(const Snapshot&)> callback) 
                 array.beginStructure(); array >> name >> layout; array.endStructure();
                 if (++count > 256 || name.isEmpty() || name.size() > 256 || seen.contains(name)) { finish(writing_ ? "unconfirmed" : "error"); return; }
                 seen.insert(name);
-                if (allowed.contains(name)) methods.append(name);
+                if (name == "keyboard-us") methods.append(name);
+                else if (name == unified) methods.append(tokens); // pre-0.2.52 per-method names are not installed
             }
             array.endArray();
             call(owner_, "CurrentInputMethod", {}, [this, group, methods, callback](const QDBusMessage& methodReply) {
@@ -70,13 +85,28 @@ void InputMethodController::read(std::function<void(const Snapshot&)> callback) 
                     if (stateReply.type() != QDBusMessage::ReplyMessage || stateReply.signature() != "i" || stateReply.arguments().size() != 1) { finish(writing_ ? "unconfirmed" : "error"); return; }
                     const int state = stateReply.arguments().first().toInt();
                     if (state < 0 || state > 2) { finish(writing_ ? "unconfirmed" : "error"); return; }
-                    call(owner_, "CurrentInputMethodGroup", {}, [this, group, methods, current, state, callback](const QDBusMessage& check) {
-                        if (textReply(check) != group) { finish(writing_ ? "unconfirmed" : "conflict"); return; }
-                        callback({group, current, methods, state});
+                    readType(current, [this, group, methods, current, state, callback](bool ok, const QString& token) {
+                        if (!ok) { finish(writing_ ? "unconfirmed" : "error"); return; }
+                        call(owner_, "CurrentInputMethodGroup", {}, [this, group, methods, token, state, callback](const QDBusMessage& check) {
+                            if (textReply(check) != group) { finish(writing_ ? "unconfirmed" : "conflict"); return; }
+                            callback({group, token, methods, state});
+                        });
                     });
                 });
             });
         });
+    });
+}
+// The unified IM is reported as the token of its current InputType.
+void InputMethodController::readType(const QString& im, std::function<void(bool, const QString&)> callback) {
+    if (im != unified) { callback(true, im); return; }
+    call(owner_, "GetConfig", {addonConfig}, [callback](const QDBusMessage& reply) {
+        if (reply.type() != QDBusMessage::ReplyMessage || !reply.signature().startsWith('v') || reply.arguments().isEmpty()) {
+            callback(false, {}); return;
+        }
+        const auto value = configMap(reply.arguments().first()).value("InputType");
+        const int index = value.metaType().id() == QMetaType::QString ? types.indexOf(value.toString()) : -1;
+        callback(index >= 0, index >= 0 ? tokens[index] : QString());
     });
 }
 void InputMethodController::reload() {
@@ -105,12 +135,21 @@ void InputMethodController::select(const QString& method) {
             if (!fresh.methods.contains(method)) { finish("not-configured"); return; }
             if (fresh.current == method && (method == "keyboard-us" || fresh.state == 2)) { accept("confirmed", fresh); return; }
             writing_ = true;
-            call(owner_, "SetCurrentIM", {method}, [this, method](const QDBusMessage& ack) {
-                if (ack.type() != QDBusMessage::ReplyMessage || !ack.arguments().isEmpty()) { finish("unconfirmed"); return; }
-                read([this, method](const Snapshot& actual) {
-                    if (actual.current != method || (method != "keyboard-us" && actual.state != 2)) { finish("unconfirmed"); return; }
-                    accept("confirmed", actual);
+            const auto activate = [this, method] {
+                call(owner_, "SetCurrentIM", {method == "keyboard-us" ? method : unified}, [this, method](const QDBusMessage& ack) {
+                    if (ack.type() != QDBusMessage::ReplyMessage || !ack.arguments().isEmpty()) { finish("unconfirmed"); return; }
+                    read([this, method](const Snapshot& actual) {
+                        if (actual.current != method || (method != "keyboard-us" && actual.state != 2)) { finish("unconfirmed"); return; }
+                        accept("confirmed", actual);
+                    });
                 });
+            };
+            if (method == "keyboard-us") { activate(); return; }
+            // Partial addon patch: only InputType. Then activate the unified IM.
+            const QVariantMap patch{{"InputType", types[tokens.indexOf(method)]}};
+            call(owner_, "SetConfig", {addonConfig, QVariant::fromValue(QDBusVariant(patch))}, [this, activate](const QDBusMessage& ack) {
+                if (ack.type() != QDBusMessage::ReplyMessage || !ack.arguments().isEmpty()) { finish("unconfirmed"); return; }
+                activate();
             });
         });
     });

@@ -2,7 +2,9 @@
 #include "ApplicationRules.h"
 
 namespace openkey {
-// Stores only exact frontend program IDs and five supported input method names.
+// Stores only exact frontend program IDs and five supported values: keyboard-us
+// and the typing-method tokens of the unified "openkey" IM (0.2.52+; these were
+// the per-method Fcitx IM names before).
 class ApplicationMemory {
 public:
     static constexpr std::size_t MaxApplications = 128;

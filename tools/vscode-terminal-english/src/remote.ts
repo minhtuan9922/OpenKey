@@ -41,7 +41,7 @@ export class RemoteClient {
   }
   async deactivate(): Promise<void> { await this.run(['-c'], this.signal()); }
   async activate(method: string): Promise<void> {
-    if (method !== 'openkey-telex' && method !== 'openkey-vni') throw new Error('Unsupported input method');
+    if (method !== 'openkey' && method !== 'openkey-telex' && method !== 'openkey-vni') throw new Error('Unsupported input method');
     const signal = this.signal();
     await this.run(['-s', method], signal);
     await this.run(['-o'], signal);

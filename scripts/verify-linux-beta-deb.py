@@ -17,7 +17,7 @@ def run(*args, **kwargs):
 def main():
     deb, build = (Path(arg).resolve() for arg in sys.argv[1:])
     assert run('dpkg-deb', '-f', str(deb), 'Package').strip() == 'openkey'
-    assert run('dpkg-deb', '-f', str(deb), 'Version').strip() == '3.1.0~beta.2~alpha.7-1'
+    assert run('dpkg-deb', '-f', str(deb), 'Version').strip() == '3.1.0~beta.2~alpha.8-1'
     deps = run('dpkg-deb', '-f', str(deb), 'Depends')
     for name in ('fcitx5', 'fcitx5-module-dbus', 'fcitx5-frontend-gtk3', 'fcitx5-frontend-qt6',
                  'qml6-module-qtquick-dialogs', 'libqt6core6', 'libsystemd0', 'python3'):
@@ -47,8 +47,12 @@ def main():
         extension = root/'usr/share/gnome-shell/extensions/openkey-app-identity@openkey.local'
         assert {p.name for p in extension.iterdir()} == {'metadata.json', 'extension.js', 'focusState.js', 'protocol.js', 'LICENSE'}
         assert json.loads((extension/'metadata.json').read_text())['shell-version'] == ['50']
-        for method in ('telex', 'vni', 'simple-telex1', 'simple-telex2'):
-            assert (root/f'usr/share/fcitx5/inputmethod/openkey-{method}.conf').is_file()
+        # One unified input method; the typing method is the addon InputType.
+        inputmethods = sorted(p.name for p in (root/'usr/share/fcitx5/inputmethod').iterdir())
+        assert inputmethods == ['openkey.conf'], inputmethods
+        descriptor = (root/'usr/share/fcitx5/inputmethod/openkey.conf').read_text()
+        assert 'Name=OpenKey\n' in descriptor and 'Addon=openkey\n' in descriptor and 'LangCode=vi\n' in descriptor
+        assert 'Version=0.2.52\n' in (root/'usr/share/fcitx5/addon/openkey.conf').read_text()
         for desktop in ('usr/share/applications/org.openkey.Settings.desktop', 'etc/xdg/autostart/openkey-tray.desktop'):
             run('desktop-file-validate', str(root/desktop))
         environment = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', QT_IM_MODULE='compose')
@@ -72,7 +76,7 @@ def main():
             return run('dpkg', '--force-not-root', '--root='+str(private), '--admindir='+str(database), *args)
         shutil.copytree(control, root/'DEBIAN')
         metadata = root/'DEBIAN/control'
-        metadata.write_text(metadata.read_text().replace('Version: 3.1.0~beta.2~alpha.7-1\n', 'Version: 3.1.0~beta.2~alpha.7-1+qa1\n'))
+        metadata.write_text(metadata.read_text().replace('Version: 3.1.0~beta.2~alpha.8-1\n', 'Version: 3.1.0~beta.2~alpha.8-1+qa1\n'))
         upgrade = Path(temporary)/'upgrade.deb'
         run('dpkg-deb', '--build', str(root), str(upgrade))
         for label, action, value in [('base', '--unpack', str(deb)), ('reinstall', '--unpack', str(deb)),

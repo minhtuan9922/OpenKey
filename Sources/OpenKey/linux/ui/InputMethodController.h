@@ -6,6 +6,8 @@
 #include <functional>
 
 // Explicit Fcitx IM selection. Never edits the user's input-method group or starts Fcitx.
+// Vietnamese methods are the unified "openkey" IM plus its InputType setting;
+// they are exposed as the stable tokens openkey-telex/-vni/-simple-telex1/-2.
 class InputMethodController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString current READ current NOTIFY changed)
@@ -31,6 +33,7 @@ signals:
     void changed();
 private:
     struct Snapshot { QString group, current; QStringList methods; int state = 0; };
+    void readType(const QString& im, std::function<void(bool, const QString&)> callback);
     using Callback = std::function<void(const QDBusMessage&)>;
     void call(const QString& destination, const QString& method, const QVariantList& args, Callback callback, bool resolve = false);
     void resolve(Callback callback);

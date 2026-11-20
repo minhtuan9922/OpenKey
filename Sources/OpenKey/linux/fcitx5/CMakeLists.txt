@@ -15,8 +15,9 @@ endif()
 install(TARGETS openkey_fcitx5 DESTINATION ${CMAKE_INSTALL_LIBDIR}/fcitx5 COMPONENT openkey_fcitx5)
 install(FILES openkey-addon.conf DESTINATION ${CMAKE_INSTALL_DATADIR}/fcitx5/addon
     RENAME openkey.conf COMPONENT openkey_fcitx5)
-install(FILES openkey-telex.conf openkey-vni.conf openkey-simple-telex1.conf openkey-simple-telex2.conf DESTINATION ${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod
-    COMPONENT openkey_fcitx5)
+# One input method; Telex/VNI/Simple Telex are the addon InputType setting.
+install(FILES openkey-im.conf DESTINATION ${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod
+    RENAME openkey.conf COMPONENT openkey_fcitx5)
 
 if(OPENKEY_BUILD_SMOKE_TESTS)
     find_program(OPENKEY_GNOME_DBUS_RUN_SESSION dbus-run-session REQUIRED)

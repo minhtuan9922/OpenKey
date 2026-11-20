@@ -7,6 +7,7 @@
 #include <fcitx-utils/testing.h>
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/misc.h>
+#include <fcitx/action.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputcontextmanager.h>
@@ -15,6 +16,11 @@
 #include <fcitx/inputmethodengine.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <fcitx/menu.h>
+#include <fcitx/statusarea.h>
+#include <fcitx/userinterfacemanager.h>
+#include <algorithm>
+#include <vector>
 #include <iostream>
 #include <filesystem>
 #include <fstream>
@@ -132,6 +138,18 @@ int main(int argc, char** args) {
     // Test descriptor for the English slot; no real keyboard frontend needed.
     std::ofstream(paths.root / "data/inputmethod/keyboard-us.conf") <<
         "[InputMethod]\nName=English fixture\nUniqueName=keyboard-us\nAddon=openkey\n";
+    // The package installs only the unified "openkey" descriptor (0.2.52+).
+    // Pre-0.2.52 per-method descriptors are private fixtures here, so the older
+    // routing/memory coverage below keeps exercising hand-kept legacy entries.
+    {
+        std::vector<std::string> installed;
+        for (const auto& item : std::filesystem::directory_iterator(std::filesystem::path(args[1]) / "share/fcitx5/inputmethod"))
+            installed.push_back(item.path().filename().string());
+        require(installed == std::vector<std::string>{"openkey.conf"}, "Package must install exactly one OpenKey input method");
+    }
+    for (const auto* legacy : {"openkey-telex", "openkey-vni", "openkey-simple-telex1", "openkey-simple-telex2"})
+        std::ofstream(paths.root / "data/inputmethod" / (std::string(legacy) + ".conf")) <<
+            "[InputMethod]\nName=Legacy fixture\nLangCode=vi\nAddon=openkey\n";
     setenv("SKIP_FCITX_PATH", "1", 1);
     unsetenv("SKIP_FCITX_USER_PATH");
     setenv("FCITX_CONFIG_HOME", (paths.root / "config").c_str(), 1);
@@ -148,8 +166,10 @@ int main(int argc, char** args) {
     instance.addonManager().registerDefaultLoader(nullptr);
     instance.initialize();
     auto& manager = instance.inputMethodManager();
-    require(manager.entry("openkey-telex"), "Telex descriptor not discovered");
-    require(manager.entry("openkey-vni"), "VNI descriptor not discovered");
+    require(manager.entry("openkey") && manager.entry("openkey")->name() == "OpenKey" &&
+            manager.entry("openkey")->languageCode() == "vi", "Unified OpenKey descriptor not discovered");
+    require(manager.entry("openkey-telex"), "Telex fixture not discovered");
+    require(manager.entry("openkey-vni"), "VNI fixture not discovered");
     require(instance.addonManager().addon("openkey", false), "Memory addon must load at startup before selecting a Vietnamese method");
 
     auto group = manager.currentGroup();
@@ -160,8 +180,100 @@ int main(int argc, char** args) {
         require(manager.entry(name), "Simple Telex descriptor not discovered");
         group.inputMethodList().emplace_back(name);
     }
+    group.inputMethodList().emplace_back("openkey");
+    group.inputMethodList().emplace_back("keyboard-us");
     group.setDefaultInputMethod("openkey-telex");
     manager.setGroup(std::move(group));
+
+    // ---- Unified input method: typing method is the InputType setting ----
+    {
+        auto* unifiedEngine = dynamic_cast<fcitx::InputMethodEngine*>(instance.addonManager().addon("openkey", true));
+        require(unifiedEngine, "Unified engine missing");
+        auto& ui = instance.userInterfaceManager();
+        auto* typeAction = ui.lookupAction("openkey-input-type");
+        auto* styleAction = ui.lookupAction("openkey-input-style");
+        auto* telexItem = ui.lookupAction("openkey-input-type-telex");
+        auto* vniItem = ui.lookupAction("openkey-input-type-vni");
+        auto* simple1Item = ui.lookupAction("openkey-input-type-simple-telex1");
+        auto* simple2Item = ui.lookupAction("openkey-input-type-simple-telex2");
+        require(typeAction && styleAction && telexItem && vniItem && simple1Item && simple2Item, "Typing method actions not registered");
+        require(typeAction->menu() && typeAction->menu()->actions().size() == 4 &&
+                styleAction->menu() && styleAction->menu()->actions().size() == 4, "Menus must list every method and style");
+        require(ui.lookupAction("openkey-input-style-NativeDirect") && ui.lookupAction("openkey-input-style-Preedit"), "Style actions");
+        Editor unified(instance.inputContextManager());
+        unified.focusIn();
+        instance.setCurrentInputMethod(&unified, "openkey", false);
+        require(instance.inputMethod(&unified) == "openkey", "Unified method not activated");
+        const auto statusActions = unified.statusArea().actions(fcitx::StatusGroup::InputMethod);
+        require(std::count(statusActions.begin(), statusActions.end(), typeAction) == 1 &&
+                std::count(statusActions.begin(), statusActions.end(), styleAction) == 1, "Status area must show OpenKey menus once");
+        require(typeAction->shortText(&unified) == "Telex" && telexItem->isChecked(&unified) && !vniItem->isChecked(&unified),
+                "Default typing method must be Telex");
+        require(unifiedEngine->subModeLabel(*manager.entry("openkey"), unified) == "T", "Indicator label for Telex");
+        unified.type("tieengs");
+        require(unified.preedit() == "tiếng", "Unified Telex preedit");
+        // Switching mid-word from the tray menu finishes the word once, cleanly.
+        vniItem->activate(&unified);
+        require(unified.committed == "tiếng" && unified.preedit().empty(), "Mid-word switch must commit the old word exactly once");
+        require(typeAction->shortText(&unified) == "VNI" && vniItem->isChecked(&unified) && !telexItem->isChecked(&unified),
+                "Menu must show the new typing method");
+        require(unifiedEngine->subModeLabel(*manager.entry("openkey"), unified) == "N", "Indicator label for VNI");
+        unified.type("vie6t5");
+        require(unified.preedit() == "việt", "Switch must apply immediately");
+        require(!unified.send(fcitx::Key(FcitxKey_space)) && unified.committed == "tiếngviệt", "VNI commit after switch");
+        fcitx::RawConfig saved;
+        fcitx::readAsIni(saved, "conf/openkey.conf");
+        require(saved.valueByPath("InputType") && *saved.valueByPath("InputType") == "VNI", "Menu choice must be saved");
+        // fcitx5-configtool / OpenKey settings / service: a partial config patch.
+        fcitx::RawConfig patch;
+        patch.setValueByPath("InputType", "SimpleTelex1");
+        unifiedEngine->setConfig(patch);
+        require(typeAction->shortText(&unified) == "Simple Telex 1" && simple1Item->isChecked(&unified), "Config patch updates menu");
+        unified.type("w");
+        require(unified.preedit() == "w", "Simple Telex 1 semantics after config switch");
+        simple2Item->activate(&unified);
+        require(unified.committed == "tiếngviệtw" && unified.preedit().empty(), "Second mid-word switch");
+        unified.type("w");
+        require(unified.preedit() == "ư", "Simple Telex 2 semantics after menu switch");
+        {   // Hand-edited file + reload (fcitx5-remote -r) also switches cleanly.
+            fcitx::RawConfig file;
+            fcitx::readAsIni(file, "conf/openkey.conf");
+            file.setValueByPath("InputType", "VNI");
+            require(fcitx::safeSaveAsIni(file, "conf/openkey.conf"), "Reload fixture");
+            unifiedEngine->reloadConfig();
+            require(unified.committed == "tiếngviệtwư" && unified.preedit().empty(), "Reload must finish the word");
+            require(typeAction->shortText(&unified) == "VNI" && vniItem->isChecked(&unified), "Reload updates menu");
+            unified.type("u7");
+            require(unified.preedit() == "ư", "VNI after reload");
+            simple2Item->activate(&unified);
+            require(unified.committed == "tiếngviệtwưư", "Switch after reload");
+            unified.committed = "tiếngviệtw"; // keep the expectations below independent of this block
+            unified.type("w");
+            require(unified.preedit() == "ư", "Simple Telex 2 after reload block");
+        }
+        patch.setValueByPath("InputType", "NotAMethod");
+        unifiedEngine->setConfig(patch);
+        require(typeAction->shortText(&unified) == "Simple Telex 2", "Invalid typing method must be ignored");
+        telexItem->activate(&unified);
+        require(unified.committed == "tiếngviệtwư" && unified.preedit().empty(), "Third mid-word switch");
+        unified.type("hoas");
+        require(unified.preedit() == "hoá", "Back to Telex");
+        // English: OpenKey menus leave the status area with the method.
+        instance.setCurrentInputMethod(&unified, "keyboard-us", false);
+        const auto englishActions = unified.statusArea().actions(fcitx::StatusGroup::InputMethod);
+        require(std::count(englishActions.begin(), englishActions.end(), typeAction) == 0, "Menus must not stay on another IM");
+        require(unified.committed == "tiếngviệtwưhoá", "Switch to English commits the word");
+        unified.focusOut();
+        // A legacy descriptor keeps its own fixed method regardless of InputType.
+        Editor legacy(instance.inputContextManager());
+        legacy.focusIn();
+        instance.setCurrentInputMethod(&legacy, "openkey-vni", false);
+        legacy.type("vie6t5");
+        require(legacy.preedit() == "việt", "Legacy VNI descriptor must not follow InputType");
+        legacy.focusOut();
+        fcitx::readAsIni(saved, "conf/openkey.conf");
+        require(*saved.valueByPath("InputType") == "Telex", "Fixture restored to Telex");
+    }
 
     for (const auto* name : {"openkey-simple-telex1", "openkey-simple-telex2"}) {
         Editor simple(instance.inputContextManager());
@@ -572,6 +684,82 @@ int main(int argc, char** args) {
         "Missing owner must report unavailable without stale identity");
     gnome.focusOut();
     };
+    // ---- Unified per-application memory: stores typing-method tokens ----
+    {
+        fcitx::RawConfig before;
+        engine->getConfig()->save(before);
+        fcitx::RawConfig on;
+        on.setValueByPath("RememberInputMethodPerApplication", "True");
+        on.setValueByPath("UseGnomeApplicationIdentity", "False");
+        engine->setConfig(on);
+        // Real 0.2.52 group: English + the unified method, no per-method entries.
+        auto list = manager.currentGroup();
+        const auto fullGroup = list;
+        auto& items = list.inputMethodList();
+        items.erase(std::remove_if(items.begin(), items.end(), [](const auto& item) {
+            return item.name().rfind("openkey-", 0) == 0; }), items.end());
+        list.setDefaultInputMethod("openkey");
+        manager.setGroup(std::move(list));
+        auto& ui = instance.userInterfaceManager();
+        auto* typeAction = ui.lookupAction("openkey-input-type");
+        auto* telexItem = ui.lookupAction("openkey-input-type-telex");
+        auto* vniItem = ui.lookupAction("openkey-input-type-vni");
+        auto* simple2Item = ui.lookupAction("openkey-input-type-simple-telex2");
+        auto lookup = [&](const std::string& program) {
+            fcitx::RawConfig file;
+            fcitx::readAsIni(file, "conf/openkey-app-memory.conf");
+            openkey::ApplicationMemory memory;
+            const auto* value = file.valueByPath("Entries");
+            return value && memory.load(*value) ? memory.lookup(program) : std::string("<invalid>");
+        };
+        Editor appA(instance.inputContextManager(), "test-unified-a");
+        Editor appB(instance.inputContextManager(), "test-unified-b");
+        appA.focusIn(); instance.setCurrentInputMethod(&appA, "openkey", false);
+        vniItem->activate(&appA);
+        appA.focusOut();
+        require(lookup("test-unified-a") == "openkey-vni", "Menu choice must be remembered as a typing-method token");
+        appB.focusIn(); instance.setCurrentInputMethod(&appB, "openkey", false);
+        telexItem->activate(&appB);
+        appB.focusOut();
+        require(lookup("test-unified-b") == "openkey-telex", "Second application keeps its own method");
+        appA.focusIn();
+        require(instance.inputMethod(&appA) == "openkey" && typeAction->shortText(&appA) == "VNI", "Focus restores VNI for A");
+        appA.type("vie6t5");
+        require(appA.preedit() == "việt", "Restored method types immediately");
+        appA.focusOut();
+        require(appA.committed == "việt", "Restore must not lose the word");
+        appB.focusIn();
+        require(typeAction->shortText(&appB) == "Telex", "Focus restores Telex for B");
+        appB.focusOut();
+        // Panel menus can take focus first: the choice belongs to the last app.
+        simple2Item->activate(&appB);
+        require(lookup("test-unified-b") == "openkey-simple-telex2", "Choice after focus-out must update the last application");
+        appA.focusIn();
+        require(typeAction->shortText(&appA) == "VNI" && lookup("test-unified-a") == "openkey-vni", "Restore is not a new choice");
+        instance.setCurrentInputMethod(&appA, "keyboard-us", false);
+        appA.focusOut();
+        require(lookup("test-unified-a") == "keyboard-us", "English stays an IM-level preference");
+        appA.focusIn();
+        require(instance.inputMethod(&appA) == "keyboard-us", "English restored");
+        appA.focusOut();
+        // Old memory files with per-method names restore the unified method.
+        appB.focusIn(); instance.setCurrentInputMethod(&appB, "keyboard-us", false); appB.focusOut();
+        {
+            openkey::ApplicationMemory legacyMemory;
+            legacyMemory.remember("test-unified-b", "openkey-vni");
+            fcitx::RawConfig file;
+            file.setValueByPath("Entries", legacyMemory.encode());
+            require(fcitx::safeSaveAsIni(file, "conf/openkey-app-memory.conf"), "Legacy memory fixture");
+            engine->reloadConfig();
+        }
+        appB.focusIn();
+        require(instance.inputMethod(&appB) == "openkey" && typeAction->shortText(&appB) == "VNI",
+                "Legacy token must restore the unified method with that typing method");
+        appB.focusOut();
+        manager.setGroup(fullGroup);
+        telexItem->activate(nullptr);
+        engine->setConfig(before);
+    }
     auto task = bridgeTests();
     task.handle.promise().loop = &loop;
     task.handle.resume();

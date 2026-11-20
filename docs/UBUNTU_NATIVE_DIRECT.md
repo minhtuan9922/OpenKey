@@ -474,3 +474,8 @@ Test giả lập canonical UTF-8 kiểm tra `ddaay laf tieengs vieetj` → `đâ
 Không đồng nghĩa đã xác minh VS Code/Cursor thật. Script thủ công chuẩn bị tại
 `/tmp/openkey-e2e/term-alpha7.sh`; chỉ dùng profile tạm, accessibilitySupport=off,
 terminal `cat`, không đổi config thật và không tự bật tùy chọn.
+
+## Beta.2~alpha.8 — một bộ gõ "OpenKey"
+
+Không đổi NativeDirect. Kiểu gõ giờ là `InputType` của bộ gõ duy nhất `openkey`;
+menu Fcitx5 có thêm mục đổi chế độ nhập. Xem [UBUNTU_SINGLE_IM.md](UBUNTU_SINGLE_IM.md).

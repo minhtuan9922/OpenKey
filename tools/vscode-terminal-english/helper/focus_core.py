@@ -8,7 +8,8 @@ class State:
     method: str
 
 
-OPENKEY = frozenset(("openkey-telex", "openkey-vni"))
+# "openkey" is the unified IM (addon 0.2.52+); the others are pre-0.2.52 names.
+OPENKEY = frozenset(("openkey", "openkey-telex", "openkey-vni"))
 
 
 def classify(role, attributes):

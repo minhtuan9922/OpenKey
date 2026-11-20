@@ -5,10 +5,22 @@
 #include <utility>
 
 namespace openkey {
-InputStatus classifyInput(int state, const std::string& method) {
+namespace {
+constexpr const char* unifiedMethod = "openkey";
+constexpr const char* addonConfig = "fcitx://config/addon/openkey";
+}
+InputStatus classifyInput(int state, const std::string& method, const std::string& inputType) {
     if ((state != 1 && state != 2) || method.empty()) return InputStatus::Unknown;
     if (method == "keyboard-us") return InputStatus::English;
     if (state == 1) return InputStatus::Inactive;
+    if (method == unifiedMethod) {
+        if (inputType == "Telex") return InputStatus::Telex;
+        if (inputType == "VNI") return InputStatus::Vni;
+        if (inputType == "SimpleTelex1") return InputStatus::SimpleTelex1;
+        if (inputType == "SimpleTelex2") return InputStatus::SimpleTelex2;
+        return InputStatus::Unknown; // never guess the typing method
+    }
+    // Pre-0.2.52 per-method input methods.
     if (method == "openkey-telex") return InputStatus::Telex;
     if (method == "openkey-vni") return InputStatus::Vni;
     if (method == "openkey-simple-telex1") return InputStatus::SimpleTelex1;
@@ -47,6 +59,49 @@ Message call(sd_bus* bus, const char* destination, const char* path,
     if (result < 0) { sd_bus_message_unref(reply); reply = nullptr; }
     return Message(reply, sd_bus_message_unref);
 }
+// Reads only the InputType leaf of the addon configuration.
+bool readInputType(sd_bus* bus, const char* owner, std::string& value) {
+    auto reply = call(bus, owner, "/controller", "org.fcitx.Fcitx.Controller1", "GetConfig", addonConfig);
+    if (!reply || sd_bus_message_enter_container(reply.get(), 'v', "a{sv}") <= 0 ||
+        sd_bus_message_enter_container(reply.get(), 'a', "{sv}") <= 0) return false;
+    bool found = false;
+    unsigned count = 0;
+    int next = 0;
+    while ((next = sd_bus_message_enter_container(reply.get(), 'e', "sv")) > 0) {
+        const char* key = nullptr;
+        if (++count > 256 || sd_bus_message_read(reply.get(), "s", &key) <= 0 || !key) return false;
+        if (std::string(key) == "InputType") {
+            const char* type = nullptr;
+            if (sd_bus_message_enter_container(reply.get(), 'v', "s") <= 0 ||
+                sd_bus_message_read(reply.get(), "s", &type) <= 0 || !type ||
+                sd_bus_message_exit_container(reply.get()) < 0) return false;
+            value = type;
+            found = true;
+        } else if (sd_bus_message_skip(reply.get(), "v") < 0) return false;
+        if (sd_bus_message_exit_container(reply.get()) < 0) return false;
+    }
+    return next >= 0 && found;
+}
+// Partial addon config patch: only InputType changes; other keys are kept.
+bool writeInputType(sd_bus* bus, const char* owner, const char* type) {
+    sd_bus_message* raw = nullptr;
+    if (sd_bus_message_new_method_call(bus, &raw, owner, "/controller", "org.fcitx.Fcitx.Controller1", "SetConfig") < 0)
+        return false;
+    Message request(raw, sd_bus_message_unref);
+    if (sd_bus_message_set_auto_start(request.get(), 0) < 0 ||
+        sd_bus_message_append(request.get(), "s", addonConfig) < 0 ||
+        sd_bus_message_open_container(request.get(), 'v', "a{sv}") < 0 ||
+        sd_bus_message_open_container(request.get(), 'a', "{sv}") < 0 ||
+        sd_bus_message_append(request.get(), "{sv}", "InputType", "s", type) < 0 ||
+        sd_bus_message_close_container(request.get()) < 0 ||
+        sd_bus_message_close_container(request.get()) < 0) return false;
+    sd_bus_message* reply = nullptr;
+    sd_bus_error error = SD_BUS_ERROR_NULL;
+    const int result = sd_bus_call(bus, request.get(), 75000, &error, &reply);
+    sd_bus_error_free(&error);
+    sd_bus_message_unref(reply);
+    return result >= 0;
+}
 bool state(sd_bus* bus, const char* owner, int& value) {
     auto reply = call(bus, owner, "/controller", "org.fcitx.Fcitx.Controller1", "State");
     return reply && sd_bus_message_has_signature(reply.get(), "i") > 0 &&
@@ -71,16 +126,21 @@ InputStatus readFcitxStatus() {
     auto methodReply = call(bus.get(), owner, "/controller", "org.fcitx.Fcitx.Controller1", "CurrentInputMethod");
     const char* method = nullptr;
     if (!methodReply || sd_bus_message_has_signature(methodReply.get(), "s") <= 0 ||
-        sd_bus_message_read(methodReply.get(), "s", &method) <= 0 || !method ||
-        !state(bus.get(), owner, after) || before != after) return InputStatus::Unknown;
-    return classifyInput(after, method);
+        sd_bus_message_read(methodReply.get(), "s", &method) <= 0 || !method) return InputStatus::Unknown;
+    const std::string current = method;
+    std::string type;
+    if (current == unifiedMethod && before == 2 && !readInputType(bus.get(), owner, type)) return InputStatus::Unknown;
+    if (!state(bus.get(), owner, after) || before != after) return InputStatus::Unknown;
+    return classifyInput(after, current, type);
 }
 ActionResult switchFcitxInputMethod(InputMethod method) {
-    const char* target = nullptr;
-    if (method == InputMethod::Telex) target = "openkey-telex";
-    else if (method == InputMethod::Vni) target = "openkey-vni";
-    else if (method == InputMethod::SimpleTelex1) target = "openkey-simple-telex1";
-    else if (method == InputMethod::SimpleTelex2) target = "openkey-simple-telex2";
+    // Vietnamese methods are one Fcitx IM ("openkey") plus the InputType setting.
+    const char* target = unifiedMethod;
+    const char* type = nullptr;
+    if (method == InputMethod::Telex) type = "Telex";
+    else if (method == InputMethod::Vni) type = "VNI";
+    else if (method == InputMethod::SimpleTelex1) type = "SimpleTelex1";
+    else if (method == InputMethod::SimpleTelex2) type = "SimpleTelex2";
     else if (method == InputMethod::English) target = "keyboard-us";
     else return ActionResult::Failed;
     sd_bus* raw = nullptr;
@@ -124,12 +184,16 @@ ActionResult switchFcitxInputMethod(InputMethod method) {
     const char* currentOwner = nullptr;
     if (!ownerCheck || sd_bus_message_read(ownerCheck.get(), "s", &currentOwner) <= 0 ||
         std::string(currentOwner) != owner) return ActionResult::Unavailable;
+    // Timeout may follow a successful write: never retry either write.
+    if (type && !writeInputType(bus.get(), owner, type)) return ActionResult::Unconfirmed;
     auto changed = call(bus.get(), owner, "/controller", controller, "SetCurrentIM", target);
-    if (!changed) return ActionResult::Unconfirmed; // Timeout may follow a successful write: never retry it.
+    if (!changed) return ActionResult::Unconfirmed;
     auto confirmed = call(bus.get(), owner, "/controller", controller, "CurrentInputMethod");
     const char* actual = nullptr;
     if (!confirmed || sd_bus_message_read(confirmed.get(), "s", &actual) <= 0 || std::string(actual) != target)
         return ActionResult::Unconfirmed;
+    std::string actualType;
+    if (type && (!readInputType(bus.get(), owner, actualType) || actualType != type)) return ActionResult::Unconfirmed;
     return ActionResult::Changed;
 }
 ActionResult openFcitxConfiguration() {
@@ -156,7 +220,7 @@ const char* actionLabel(ActionResult result) {
     case ActionResult::Changed: return "Đã xác nhận kiểu gõ từ Fcitx5";
     case ActionResult::ConfigurationRequested: return "Đã gửi yêu cầu mở cấu hình Fcitx5";
     case ActionResult::Unavailable: return "Fcitx5 chưa chạy; không tự khởi động";
-    case ActionResult::NotConfigured: return "Thêm kiểu gõ vào nhóm Fcitx5 trước";
+    case ActionResult::NotConfigured: return "Thêm OpenKey vào nhóm Fcitx5 trước";
     case ActionResult::GroupChanged: return "Nhóm Fcitx5 đã đổi; vui lòng chọn lại";
     case ActionResult::Unconfirmed: return "Chưa xác nhận kết quả; kiểm tra Fcitx5 trước khi thử lại";
     case ActionResult::Failed: return "Không thực hiện được yêu cầu Fcitx5";

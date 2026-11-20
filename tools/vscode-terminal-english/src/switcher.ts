@@ -14,7 +14,7 @@ export interface SwitchPort {
 const cancelled = Symbol('cancelled');
 
 function isOpenKey(method: string): boolean {
-  return method === 'openkey-telex' || method === 'openkey-vni';
+  return method === 'openkey' || method === 'openkey-telex' || method === 'openkey-vni';
 }
 
 export class TerminalSwitcher {

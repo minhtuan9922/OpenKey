@@ -18,7 +18,12 @@ struct Mock {
     sd_bus_slot* slot = nullptr;
     std::atomic<bool> stop{false}, fail{false}, failMethod{false}, changing{false}, slow{false};
     std::atomic<int> state{2}, reads{0}, methods{0};
-    std::atomic<const char*> method{"openkey-telex"};
+    std::atomic<const char*> method{"openkey"};
+    std::atomic<const char*> inputType{"Telex"};
+    std::atomic<bool> failConfigRead{false};
+    std::atomic<int> configWrites{0};
+    void vietnamese(const char* type) { method = "openkey"; inputType = type; }
+    bool is(const char* type) const { return std::string(method.load()) == "openkey" && std::string(inputType.load()) == type; }
     std::atomic<bool> configured{true}, failWrite{false}, ignoreWrite{false}, changedGroup{false}, autoStart{false};
     std::atomic<bool> englishConfigured{true};
     std::atomic<bool> failConfiguration{false}, slowConfiguration{false};
@@ -63,10 +68,7 @@ struct Mock {
         if (result >= 0) result = sd_bus_message_append(reply, "s", "us");
         if (result >= 0) result = sd_bus_message_open_container(reply, 'a', "(ss)");
         if (self.configured) {
-            if (result >= 0) result = sd_bus_message_append(reply, "(ss)", "openkey-telex", "");
-            if (result >= 0) result = sd_bus_message_append(reply, "(ss)", "openkey-vni", "");
-            if (result >= 0) result = sd_bus_message_append(reply, "(ss)", "openkey-simple-telex1", "");
-            if (result >= 0) result = sd_bus_message_append(reply, "(ss)", "openkey-simple-telex2", "");
+            if (result >= 0) result = sd_bus_message_append(reply, "(ss)", "openkey", "");
         }
         if (result >= 0 && self.englishConfigured)
             result = sd_bus_message_append(reply, "(ss)", "keyboard-us", "");
@@ -83,13 +85,51 @@ struct Mock {
         ++self.writes;
         if (self.failWrite) return sd_bus_reply_method_errorf(message, SD_BUS_ERROR_FAILED, "Test write failure");
         if (!self.ignoreWrite) {
-            if (std::string(name) == "openkey-telex") self.method = "openkey-telex";
-            else if (std::string(name) == "openkey-vni") self.method = "openkey-vni";
-            else if (std::string(name) == "openkey-simple-telex1") self.method = "openkey-simple-telex1";
-            else if (std::string(name) == "openkey-simple-telex2") self.method = "openkey-simple-telex2";
+            if (std::string(name) == "openkey") self.method = "openkey";
             else if (std::string(name) == "keyboard-us") self.method = "keyboard-us";
             else return sd_bus_reply_method_errorf(message, SD_BUS_ERROR_INVALID_ARGS, "Unsafe target");
         }
+        return sd_bus_reply_method_return(message, "");
+    }
+    // Addon config: only the InputType leaf is modelled.
+    static int getConfig(sd_bus_message* message, void* data, sd_bus_error*) {
+        auto& self = *static_cast<Mock*>(data);
+        self.autoStart = self.autoStart || sd_bus_message_get_auto_start(message);
+        const char* uri = nullptr;
+        if (sd_bus_message_read(message, "s", &uri) <= 0 || std::string(uri) != "fcitx://config/addon/openkey")
+            return sd_bus_reply_method_errorf(message, SD_BUS_ERROR_INVALID_ARGS, "Wrong config URI");
+        if (self.failConfigRead) return sd_bus_reply_method_errorf(message, SD_BUS_ERROR_FAILED, "Test config failure");
+        sd_bus_message* reply = nullptr;
+        int result = sd_bus_message_new_method_return(message, &reply);
+        if (result >= 0) result = sd_bus_message_open_container(reply, 'v', "a{sv}");
+        if (result >= 0) result = sd_bus_message_open_container(reply, 'a', "{sv}");
+        if (result >= 0) result = sd_bus_message_append(reply, "{sv}", "InputStyle", "s", "NativeDirect");
+        if (result >= 0) result = sd_bus_message_append(reply, "{sv}", "InputType", "s", self.inputType.load());
+        if (result >= 0) result = sd_bus_message_close_container(reply);
+        if (result >= 0) result = sd_bus_message_close_container(reply);
+        if (result >= 0) result = sd_bus_message_open_container(reply, 'a', "(sa(sssva{sv}))");
+        if (result >= 0) result = sd_bus_message_close_container(reply);
+        if (result >= 0) result = sd_bus_send(nullptr, reply, nullptr);
+        sd_bus_message_unref(reply);
+        return result < 0 ? result : 1;
+    }
+    static int setConfig(sd_bus_message* message, void* data, sd_bus_error*) {
+        auto& self = *static_cast<Mock*>(data);
+        self.autoStart = self.autoStart || sd_bus_message_get_auto_start(message);
+        const char *uri = nullptr, *key = nullptr, *value = nullptr;
+        if (sd_bus_message_read(message, "s", &uri) <= 0 || std::string(uri) != "fcitx://config/addon/openkey" ||
+            sd_bus_message_enter_container(message, 'v', "a{sv}") <= 0 ||
+            sd_bus_message_enter_container(message, 'a', "{sv}") <= 0 ||
+            sd_bus_message_enter_container(message, 'e', "sv") <= 0 ||
+            sd_bus_message_read(message, "s", &key) <= 0 || std::string(key) != "InputType" ||
+            sd_bus_message_read(message, "v", "s", &value) <= 0 ||
+            sd_bus_message_exit_container(message) < 0 ||
+            sd_bus_message_enter_container(message, 'e', "sv") != 0) // exactly one key
+            return sd_bus_reply_method_errorf(message, SD_BUS_ERROR_INVALID_ARGS, "Patch must only set InputType");
+        ++self.configWrites;
+        if (self.failWrite) return sd_bus_reply_method_errorf(message, SD_BUS_ERROR_FAILED, "Test write failure");
+        static const char* const known[] = {"Telex", "VNI", "SimpleTelex1", "SimpleTelex2"};
+        if (!self.ignoreWrite) for (const char* type : known) if (std::string(value) == type) self.inputType = type;
         return sd_bus_reply_method_return(message, "");
     }
     static int configure(sd_bus_message* message, void* data, sd_bus_error*) {
@@ -109,6 +149,8 @@ struct Mock {
             SD_BUS_METHOD("InputMethodGroupInfo", "s", "sa(ss)", groupInfo, SD_BUS_VTABLE_UNPRIVILEGED),
             SD_BUS_METHOD("SetCurrentIM", "s", "", setMethod, SD_BUS_VTABLE_UNPRIVILEGED),
             SD_BUS_METHOD("Configure", "", "", configure, SD_BUS_VTABLE_UNPRIVILEGED),
+            SD_BUS_METHOD("GetConfig", "s", "va(sa(sssva{sv}))", getConfig, SD_BUS_VTABLE_UNPRIVILEGED),
+            SD_BUS_METHOD("SetConfig", "sv", "", setConfig, SD_BUS_VTABLE_UNPRIVILEGED),
             SD_BUS_VTABLE_END
         };
         require(sd_bus_open_user(&bus) >= 0, "Cannot connect mock to private bus");
@@ -134,6 +176,13 @@ int main() {
     require(openkey::switchFcitxInputMethod(InputMethod::Telex) == ActionResult::Unavailable,
             "Actions must not auto-activate a missing daemon");
     require(openkey::readFcitxStatus() == InputStatus::Unavailable, "Missing daemon must not be activated");
+    require(openkey::classifyInput(2, "openkey", "VNI") == InputStatus::Vni &&
+            openkey::classifyInput(2, "openkey", "Telex") == InputStatus::Telex &&
+            openkey::classifyInput(2, "openkey", "SimpleTelex1") == InputStatus::SimpleTelex1 &&
+            openkey::classifyInput(2, "openkey", "SimpleTelex2") == InputStatus::SimpleTelex2, "Unified IM classification");
+    require(openkey::classifyInput(2, "openkey") == InputStatus::Unknown &&
+            openkey::classifyInput(2, "openkey", "bogus") == InputStatus::Unknown, "Unknown typing method must not be guessed");
+    require(openkey::classifyInput(1, "openkey", "VNI") == InputStatus::Inactive, "Inactive unified IM");
     require(openkey::classifyInput(2, "openkey-simple-telex1") == InputStatus::SimpleTelex1, "Simple Telex 1 classification");
     require(openkey::classifyInput(2, "openkey-simple-telex2") == InputStatus::SimpleTelex2, "Simple Telex 2 classification");
     require(openkey::classifyInput(0, "openkey-telex") == InputStatus::Unknown, "No recent context is unknown");
@@ -176,15 +225,17 @@ int main() {
             mock.writes == beforeMissingEnglish, "Missing English keyboard must not mutate the group");
     mock.englishConfigured = true;
     require(openkey::switchFcitxInputMethod(InputMethod::Vni) == ActionResult::Changed &&
-            std::string(mock.method.load()) == "openkey-vni", "VNI action must confirm the actual IM");
+            mock.is("VNI"), "VNI action must confirm the actual IM and typing method");
     require(openkey::switchFcitxInputMethod(InputMethod::Telex) == ActionResult::Changed,
             "Telex action must confirm the actual IM");
     require(openkey::switchFcitxInputMethod(InputMethod::SimpleTelex1) == ActionResult::Changed &&
-            std::string(mock.method.load()) == "openkey-simple-telex1", "Simple Telex 1 action");
+            mock.is("SimpleTelex1"), "Simple Telex 1 action");
     require(openkey::switchFcitxInputMethod(InputMethod::SimpleTelex2) == ActionResult::Changed &&
-            std::string(mock.method.load()) == "openkey-simple-telex2", "Simple Telex 2 action");
-    require(openkey::switchFcitxInputMethod(InputMethod::Telex) == ActionResult::Changed, "Restore Telex fixture");
-    const int writesBeforeGuards = mock.writes;
+            mock.is("SimpleTelex2"), "Simple Telex 2 action");
+    require(openkey::switchFcitxInputMethod(InputMethod::English) == ActionResult::Changed &&
+            openkey::switchFcitxInputMethod(InputMethod::Telex) == ActionResult::Changed && mock.is("Telex"),
+            "English to Telex must re-activate the unified IM");
+    const int writesBeforeGuards = mock.writes, configWritesBeforeGuards = mock.configWrites;
     mock.configured = false;
     require(openkey::switchFcitxInputMethod(InputMethod::Vni) == ActionResult::NotConfigured,
             "Unconfigured target must not be added or switched");
@@ -193,7 +244,7 @@ int main() {
     mock.changedGroup = true;
     require(openkey::switchFcitxInputMethod(InputMethod::Vni) == ActionResult::GroupChanged,
             "Changing group must cancel the action");
-    require(mock.writes == writesBeforeGuards, "Preflight failures must not write");
+    require(mock.writes == writesBeforeGuards && mock.configWrites == configWritesBeforeGuards, "Preflight failures must not write");
     mock.changedGroup = false;
     mock.failWrite = true;
     const int beforeEnglishError = mock.writes;
@@ -223,9 +274,16 @@ int main() {
             "Slow preflight must fail without auto-activation");
     mock.slow = false;
     std::this_thread::sleep_for(std::chrono::milliseconds(220));
+    mock.vietnamese("Telex");
     require(openkey::readFcitxStatus() == InputStatus::Telex, "Active Telex must show Vietnamese");
-    mock.method = "openkey-vni";
+    mock.vietnamese("VNI");
     require(openkey::readFcitxStatus() == InputStatus::Vni, "Active VNI must be distinct from Telex");
+    mock.failConfigRead = true;
+    require(openkey::readFcitxStatus() == InputStatus::Unknown, "Unreadable typing method must be unknown");
+    mock.failConfigRead = false;
+    mock.method = "openkey-simple-telex2";
+    require(openkey::readFcitxStatus() == InputStatus::SimpleTelex2, "Legacy IM names remain classified");
+    mock.vietnamese("VNI");
     mock.state = 1;
     require(openkey::readFcitxStatus() == InputStatus::Inactive, "Inactive saved OpenKey must not show V");
     mock.method = "keyboard-us";
@@ -255,7 +313,7 @@ int main() {
     mock.slow = false;
     // Let the deliberately late reply finish before the next isolated sample.
     std::this_thread::sleep_for(std::chrono::milliseconds(220));
-    mock.method = "openkey-telex";
+    mock.vietnamese("Telex");
     require(openkey::readFcitxStatus() == InputStatus::Telex, "Reader must recover after error");
     require(mock.methods > 0 && mock.reads > 0, "Tests must use actual D-Bus calls");
     openkey::InputMonitor monitor(openkey::readFcitxStatus, std::chrono::milliseconds(10));
@@ -267,7 +325,7 @@ int main() {
         }
     };
     awaitStatus(InputStatus::Telex);
-    mock.method = "openkey-vni";
+    mock.vietnamese("VNI");
     awaitStatus(InputStatus::Vni);
     mock.method = "keyboard-us";
     awaitStatus(InputStatus::English);
@@ -278,7 +336,7 @@ int main() {
     awaitStatus(InputStatus::Unavailable);
     // A new connection/unique owner takes over; no status from the old owner is cached.
     Mock replacement;
-    replacement.method = "openkey-vni";
+    replacement.vietnamese("VNI");
     replacement.start();
     require(openkey::readFcitxStatus() == InputStatus::Vni, "Daemon reappearance must recover to VNI");
     awaitStatus(InputStatus::Vni);

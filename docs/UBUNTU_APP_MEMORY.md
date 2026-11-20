@@ -191,3 +191,9 @@ Thao tác đọc lại/sửa/xóa/xem trước sẽ hủy hiệu lực phản h�
 để phản hồi đến muộn không ghi đè thao tác mới. Bản xem trước hợp lệ vẫn
 chặn đọc định kỳ. Lỗi schema/timeout hoặc owner Fcitx5 mất sẽ hiển thị lỗi
 và bỏ dữ liệu không còn xác nhận; không giữ ID cũ như thể vẫn hợp lệ.
+
+## Một bộ gõ "OpenKey" — addon 0.2.52
+
+Giá trị trong bảng nhớ giờ là token kiểu gõ (`openkey-telex`, `openkey-vni`,
+`openkey-simple-telex1/2`) hoặc `keyboard-us`; khôi phục token sẽ đặt `InputType`
+rồi bật bộ gõ `openkey`. Xem [UBUNTU_SINGLE_IM.md](UBUNTU_SINGLE_IM.md).

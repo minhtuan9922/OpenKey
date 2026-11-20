@@ -218,6 +218,14 @@ Alpha.53 / UI preview.15: [xem, sửa, xóa bộ gõ đã nhớ và xem trạng 
 
 UI preview.16: [sao lưu/khôi phục bảng nhớ ứng dụng bằng JSON/file, xem trước gộp/thay thế](../../../docs/UBUNTU_APP_MEMORY.md). Dùng addon alpha.53.
 
+## Beta.2~alpha.8 — một bộ gõ "OpenKey"
+
+Addon 0.2.52 gộp Telex/VNI/Simple Telex 1/2 thành **một** input method Fcitx5
+`openkey`; kiểu gõ là cài đặt `InputType`, đổi trong menu biểu tượng Fcitx5,
+tray OpenKey, OpenKey Settings hoặc `fcitx5-configtool`. Sau khi nâng cấp, xóa
+các mục OpenKey cũ trong nhóm Fcitx5 và Add → OpenKey:
+[hướng dẫn và giới hạn](../../../docs/UBUNTU_SINGLE_IM.md).
+
 ## Beta.2~alpha.7 — DEL trong terminal (thử nghiệm, mặc định tắt)
 
 Addon 0.2.51 thêm `TerminalDeleteFix=False`. Bật bằng `fcitx5-configtool` →

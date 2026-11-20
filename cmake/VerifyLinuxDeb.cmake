@@ -44,10 +44,7 @@ endforeach()
 set(prefix "${EXTRACT_DIR}/root/usr")
 foreach(expected "${LIBDIR}/fcitx5/openkey.so"
         share/fcitx5/addon/openkey.conf
-        share/fcitx5/inputmethod/openkey-telex.conf
-        share/fcitx5/inputmethod/openkey-vni.conf
-        share/fcitx5/inputmethod/openkey-simple-telex1.conf
-        share/fcitx5/inputmethod/openkey-simple-telex2.conf
+        share/fcitx5/inputmethod/openkey.conf
         share/doc/fcitx5-openkey/copyright
         share/doc/fcitx5-openkey/README.md
         share/doc/fcitx5-openkey/INSTALL.md

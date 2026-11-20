@@ -4,6 +4,7 @@
 #include <QDBusError>
 #include <QDBusMetaType>
 #include <QDBusVirtualObject>
+#include <QDBusVariant>
 #include <QProcess>
 #include <QDBusPendingCallWatcher>
 #include <QTemporaryDir>
@@ -19,9 +20,10 @@ QDBusArgument& operator<<(QDBusArgument& a, const Method& v) { a.beginStructure(
 const QDBusArgument& operator>>(const QDBusArgument& a, Method& v) { a.beginStructure(); a >> v.name >> v.layout; a.endStructure(); return a; }
 class Mock : public QDBusVirtualObject {
 public:
-    QString group = "Default", current = "openkey-telex";
-    Methods methods{{"keyboard-us", ""}, {"openkey-telex", ""}, {"openkey-vni", ""}, {"openkey-simple-telex1", ""}, {"openkey-simple-telex2", ""}};
-    int state = 2, writes = 0, reads = 0;
+    // Unified IM: Fcitx sees "openkey"; the typing method is the addon InputType.
+    QString group = "Default", current = "openkey", inputType = "Telex";
+    Methods methods{{"keyboard-us", ""}, {"openkey", ""}};
+    int state = 2, writes = 0, reads = 0, configWrites = 0;
     bool ignore = false, hold = false, malformed = false, loseOwner = false;
     QStringList unexpected;
     QString registeredOwner;
@@ -29,6 +31,15 @@ public:
     bool handleMessage(const QDBusMessage& m, const QDBusConnection& bus) override {
         const auto member = m.member();
         if (member == "RegisterStatusNotifierItem") { registeredOwner = m.service(); bus.send(m.createReply()); return true; }
+        if (member == "SetConfig" && m.signature() == "sv" && m.arguments()[0] == QVariant("fcitx://config/addon/openkey")) {
+            ++configWrites;
+            const auto arg = m.arguments()[1].value<QDBusVariant>().variant().value<QDBusArgument>();
+            const auto patch = qdbus_cast<QVariantMap>(arg);
+            if (patch.keys() != QStringList{"InputType"}) { unexpected.append("SetConfig patch"); bus.send(m.createErrorReply(QDBusError::InvalidArgs, "patch")); return true; }
+            if (!ignore) inputType = patch.value("InputType").toString();
+            bus.send(m.createReply());
+            return true;
+        }
         if (member == "SetCurrentIM" && m.signature() == "s") {
             ++writes;
             if (!ignore) { current = m.arguments()[0].toString(); state = 2; }
@@ -43,6 +54,8 @@ public:
             else bus.send(m.createReply(QVariantList{QString("us"), QVariant::fromValue(methods)}));
         } else if (member == "CurrentInputMethod") bus.send(m.createReply(QVariantList{current}));
         else if (member == "State") bus.send(m.createReply(QVariantList{state}));
+        else if (member == "GetConfig" && m.arguments() == QVariantList{QString("fcitx://config/addon/openkey")})
+            bus.send(m.createReply(QVariantList{QVariant::fromValue(QDBusVariant(QVariantMap{{"InputStyle", "NativeDirect"}, {"InputType", inputType}}))}));
         else { unexpected.append(member); bus.send(m.createErrorReply(QDBusError::UnknownMethod, "Unexpected call")); }
         return true;
     }
@@ -102,20 +115,22 @@ private slots:
             node.beginStructure(); node >> id >> properties;
             QCOMPARE(id, ids[i]); QCOMPARE(properties.value("toggle-state").toInt(), 1);
         }
-        QCOMPARE(mock->writes, 5);
+        QCOMPARE(mock->writes, 5); QCOMPARE(mock->current, QString("openkey")); QCOMPARE(mock->inputType, QString("Telex"));
         server->unregisterService("org.kde.StatusNotifierWatcher"); server->unregisterObject("/StatusNotifierWatcher");
     }
 #endif
     void selectEveryMethod() {
         InputMethodController model(*client);
         load(model);
-        QCOMPARE(model.methods().size(), 5);
+        QCOMPARE(model.methods(), (QStringList{"keyboard-us", "openkey-telex", "openkey-vni", "openkey-simple-telex1", "openkey-simple-telex2"}));
+        QCOMPARE(model.current(), QString("openkey-telex"));
         QCOMPARE(mock->writes, 0);
         for (const auto& method : {"openkey-vni", "openkey-simple-telex1", "openkey-simple-telex2", "keyboard-us", "openkey-telex"}) {
             model.select(method); QTRY_COMPARE(model.result(), QString("confirmed"));
             QCOMPARE(model.current(), QString(method)); QVERIFY(model.active());
+            QCOMPARE(mock->current, QString(method) == "keyboard-us" ? QString("keyboard-us") : QString("openkey"));
         }
-        QCOMPARE(mock->writes, 5);
+        QCOMPARE(mock->writes, 5); QCOMPARE(mock->configWrites, 4); QCOMPARE(mock->inputType, QString("Telex"));
         const auto json = model.backupJson();
         QCOMPARE(model.inspectBackup(json).value("method").toString(), "openkey-telex");
         QVERIFY(!model.inspectBackup("{}").value("ok").toBool());
@@ -126,8 +141,10 @@ private slots:
     void guards() {
         InputMethodController model(*client);
         load(model);
-        mock->current = "openkey-vni";
+        mock->inputType = "VNI"; // typing method changed elsewhere (tray, configtool)
         model.select("openkey-simple-telex1"); QTRY_COMPARE(model.result(), QString("conflict")); QCOMPARE(mock->writes, 0);
+        QCOMPARE(mock->configWrites, 0);
+        load(model); QCOMPARE(model.current(), QString("openkey-vni"));
         load(model);
         mock->group = "Changed";
         model.select("openkey-simple-telex1"); QTRY_COMPARE(model.result(), QString("conflict")); QCOMPARE(mock->writes, 0);
@@ -136,6 +153,10 @@ private slots:
         model.select("openkey-simple-telex2"); QTRY_COMPARE(model.result(), QString("not-configured")); QCOMPARE(mock->writes, 0);
         load(model);
         model.select("untrusted-method"); QCOMPARE(model.result(), "invalid"); QCOMPARE(mock->writes, 0);
+        mock->methods = {{"keyboard-us", ""}, {"openkey-telex", ""}}; // stale pre-0.2.52 entry is not offered
+        load(model); QCOMPARE(model.methods(), QStringList{"keyboard-us"});
+        mock->methods = {{"keyboard-us", ""}, {"openkey", ""}}; mock->inputType = "Bogus";
+        model.reload(); QTRY_COMPARE(model.result(), QString("error")); QCOMPARE(mock->configWrites, 0);
     }
     void inactiveActivation() {
         InputMethodController model(*client);
