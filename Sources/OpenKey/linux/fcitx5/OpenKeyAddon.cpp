@@ -4,6 +4,7 @@
 #include "../ApplicationRules.h"
 #include "../ApplicationMemory.h"
 #include "GnomeFocusBridge.h"
+#include "TerminalProbe.h"
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -86,7 +87,7 @@ const char* styleName(InputStyle style) {
 FCITX_CONFIGURATION(InputConfig,
     fcitx::Option<InputType> inputType{this, "InputType", "Kiểu gõ / Typing method", InputType::Telex};
     fcitx::Option<InputStyle> style{this, "InputStyle", "Chế độ gõ / Input style", InputStyle::Preedit};
-    fcitx::Option<bool> terminalDeleteFix{this, "TerminalDeleteFix", "Sửa dấu trong terminal VS Code/Cursor bằng DEL (thử nghiệm)", false};
+    fcitx::Option<bool> terminalDeleteFix{this, "TerminalDeleteFix", "Gõ dấu trong terminal VS Code/Cursor bằng DEL (thử nghiệm)", false};
     fcitx::Option<bool> diagnostics{this, "DirectDiagnostics", "Direct diagnostics (no text content)", false};
     fcitx::Option<bool> rememberApplication{this, "RememberInputMethodPerApplication", "Ghi nhớ bộ gõ theo ứng dụng", false};
     fcitx::Option<bool> gnomeIdentity{this, "UseGnomeApplicationIdentity", "Nhận diện ứng dụng qua extension GNOME", false};
@@ -309,7 +310,12 @@ struct State : fcitx::InputContextProperty {
     // Diagnostics only: what the client reports around a URL completion clear.
     struct ClearTrace { openkey::Snapshot base; uint64_t started = 0; unsigned events = 0, left = 0; };
     std::optional<ClearTrace> clearTrace;
-    std::string terminalWord; // Only text committed by the opt-in terminal path, never native keys.
+    std::string terminalWord; // What the shell holds of the current word: our commits plus rollover raw keys.
+    std::string terminalCarry; // Engine text of finished words whose repair waits (Space hit under rollover).
+    // alpha.9: this focus session was recognized as an xterm.js terminal (sticky).
+    openkey::TerminalProbe terminalProbe;
+    // Physical keys pressed and not yet released, for terminal commit safety.
+    std::vector<int> heldKeys;
     std::string placed; // UTF-8 of that word currently in the document
     bool preeditDrifted = false; // surrounding changed; keep the syllable until Enter leaves it
     bool repairNativePrime = false;
@@ -343,16 +349,17 @@ public:
                 // Core focus activation has completed. Its incidental switch
                 // notifications must not replace this application's preference.
                 resetMemoryFocus();
-                if (baseMemoryEligible(ic) && gnomeContext(ic) && *config_.gnomeIdentity) {
+                if (bridgeEligible(ic)) {
                     memoryFocus_ = ic;
                     const auto epoch = memoryEpoch_, keys = memoryKeys_;
                     resolveGnome([this, ic, epoch, keys](const auto& focus) {
-                        if (epoch != memoryEpoch_ || memoryFocus_ != ic || !baseMemoryEligible(ic) || !focus) return;
+                        if (epoch != memoryEpoch_ || memoryFocus_ != ic || !bridgeEligible(ic) || !focus) return;
                         bridgeFocus_ = focus;
                         // Never change method after typing began while waiting
                         // for the bridge, or while a composition is in flight.
                         const auto& state = *ic->propertyFor(&factory_);
-                        if (keys == memoryKeys_ && state.composition.empty() && state.queue.empty() && state.recovery.empty())
+                        if (baseMemoryEligible(ic) && keys == memoryKeys_ && state.composition.empty() &&
+                            state.queue.empty() && state.recovery.empty())
                             restoreApplication(ic);
                     });
                 } else if (memoryEligible(ic)) {
@@ -400,6 +407,16 @@ public:
                 auto& state = *ic->propertyFor(&factory_);
                 if (!state.active) return;
                 traceClear(ic, "update");
+                if (!state.emitting && probeCandidate(ic) &&
+                    state.terminalProbe.observe(openkey::Snapshot::read(ic->surroundingText(), true))) {
+                    // From now on this textarea is a mirror, not the PTY: NativeDirect
+                    // must never edit it. Nothing of the current word is adopted.
+                    state.composition.clear();
+                    clearDirect(state);
+                    diagnose(ic, "terminal:detected", "xterm-textarea");
+                    return;
+                }
+                if (state.terminalProbe.terminal()) return;
                 if (styleFor(ic) == InputStyle::NativeDirect &&
                     (state.nativeExpected || state.nativeObserved)) {
                     // deleteSurroundingText notifies before commitString. That
@@ -647,6 +664,8 @@ public:
         dropNativeClear(event.inputContext(), "context-changed");
         state->nativeClearBlocked = false;
         state->active = true;
+        state->terminalProbe.reset();
+        state->heldKeys.clear();
         state->lastReason.clear();
         // EN/VI comes back through activate. A recovery buffer left by the
         // previous method would swallow every following key.
@@ -675,6 +694,27 @@ public:
     void keyEvent(const fcitx::InputMethodEntry&, fcitx::KeyEvent& event) override {
         auto* ic = event.inputContext();
         auto& state = *ic->propertyFor(&factory_);
+        // Held keys are tracked before any early return (terminal commit safety).
+        const int code = event.rawKey().code();
+        const bool repeat = !event.isRelease() && !event.key().isModifier() &&
+            std::find(state.heldKeys.begin(), state.heldKeys.end(), code) != state.heldKeys.end();
+        if (event.isRelease()) std::erase(state.heldKeys, code);
+        else if (!event.key().isModifier() && !repeat && state.heldKeys.size() < 16) state.heldKeys.push_back(code);
+        const bool probing = !event.isRelease() && !event.key().isModifier() &&
+            !state.terminalProbe.terminal() && probeCandidate(ic);
+        if (probing) state.terminalProbe.prime(openkey::Snapshot::read(ic->surroundingText(), true));
+        keyEventImpl(event, repeat);
+        if (!probing || state.terminalProbe.terminal()) return;
+        // What reached the client natively, for TerminalProbe. Our own edits void the window.
+        const auto key = event.key();
+        const auto symbol = fcitx::Key::keySymToUnicode(key.sym());
+        if (event.accepted() || shortcutKey(key) || symbol < 0x20 || symbol == 0x7f) state.terminalProbe.invalidate();
+        else state.terminalProbe.nativeKey(symbol);
+    }
+
+    void keyEventImpl(fcitx::KeyEvent& event, bool repeat) {
+        auto* ic = event.inputContext();
+        auto& state = *ic->propertyFor(&factory_);
         { const auto rawKey = event.rawKey(); traceClear(ic, event.isRelease() ? "key-release" : "key-press", &rawKey); }
         // A key overtook the clear's ACK: resolve it first, in order.
         if (!event.isRelease() && !event.key().isModifier()) resolveNativeClear(ic, true);
@@ -687,7 +727,7 @@ public:
             update(ic);
             return;
         }
-        if (styleFor(ic) == InputStyle::NativeDirect && terminalDeleteKey(ic, event)) return;
+        if (styleFor(ic) == InputStyle::NativeDirect && terminalDeleteKey(ic, event, repeat)) return;
         if (finishBoundary(ic, event)) return;
         if (styleFor(ic) == InputStyle::CommitOnly) {
             commitOnlyKey(ic, event);
@@ -1268,91 +1308,160 @@ public:
         clearDirect(state);
         state.composition.clear();
         state.active = false;
+        state.terminalProbe.reset();
+        state.heldKeys.clear();
         update(ic);
     }
 
 private:
-    bool terminalDeleteContext(fcitx::InputContext* ic) const {
-        if (!*config_.terminalDeleteFix || styleFor(ic) != InputStyle::NativeDirect ||
+    // A NativeDirect, non-sensitive context of VS Code/Cursor (program name, or
+    // the GNOME Shell bridge for gnome-shell's ibus context) is watched by
+    // TerminalProbe. Identity alone is not enough: the probe must also see the
+    // xterm.js textarea pattern. A recognized terminal is never edited by
+    // NativeDirect (its textarea is a mirror, not the PTY): keys stay raw
+    // unless the opt-in TerminalDeleteFix types through DEL commits.
+    bool terminalCandidate(fcitx::InputContext* ic) const {
+        return *config_.terminalDeleteFix && probeCandidate(ic);
+    }
+    bool probeCandidate(fcitx::InputContext* ic) const {
+        if (styleFor(ic) != InputStyle::NativeDirect ||
             (ic->capabilityFlags() & fcitx::CapabilityFlags{fcitx::CapabilityFlag::Url,
                 fcitx::CapabilityFlag::Email, fcitx::CapabilityFlag::PasswordOrSensitive,
                 fcitx::CapabilityFlag::Disable})) return false;
-        auto program = ic->program();
-        const auto slash = program.find_last_of('/');
-        if (slash != std::string::npos) program.erase(0, slash + 1);
-        for (auto& ch : program) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-        if (program.ends_with(".desktop")) program.resize(program.size() - 8);
-        // Never treat gnome-shell, Electron in general or an unknown identity
-        // as Code. Cached GNOME application memory is not proof of focus.
-        if (program != "code" && program != "code-insiders" && program != "cursor") return false;
-        const auto snapshot = openkey::Snapshot::read(ic->surroundingText());
-        if (!snapshot) return false; // Missing/invalid text is NOT an empty report.
-        return std::all_of(snapshot->text.begin(), snapshot->text.end(), [](char32_t ch) {
-            return ch == U' ' || ch == U'\t' || ch == U'\n' || ch == U'\r' || ch == U'\f' || ch == U'\v';
-        });
+        if (openkey::codeTerminalApplication(ic->program())) return true;
+        // Never treat gnome-shell, Electron in general or an unknown identity as
+        // Code. Cached application memory is not proof of focus.
+        return *config_.gnomeIdentity && gnomeContext(ic) && memoryFocus_ == ic && bridgeFocus_ &&
+            openkey::codeTerminalApplication(bridgeFocus_->app);
     }
 
-    // DEL goes through xterm's insertText -> PTY path. This is deliberately
-    // opt-in: only canonical UTF-8 line discipline can erase codepoints safely.
-    bool terminalDeleteKey(fcitx::InputContext* ic, fcitx::KeyEvent& event) {
+    // xterm.js (screen reader mode off) writes a commitString to the PTY: one
+    // character through a synthesized keypress, several through its insertText
+    // input event. DEL (U+007F) then erases one UTF-8 character in a canonical
+    // IUTF8 line discipline (bash/readline, cat). This is deliberately opt-in.
+    static constexpr std::size_t kTerminalShellLimit = 64; // codepoints of unrepaired shell text
+    bool terminalDeleteKey(fcitx::InputContext* ic, fcitx::KeyEvent& event, bool repeat) {
         auto& state = *ic->propertyFor(&factory_);
-        if (!terminalDeleteContext(ic)) {
-            if (!state.terminalWord.empty()) {
-                const auto snapshot = openkey::Snapshot::read(ic->surroundingText());
-                const auto word = openkey::codepoints(state.terminalWord);
-                // An initially empty editor also matches the textarea signature.
-                // When it reports the committed first letter, hand the same
-                // syllable to NativeDirect, without DEL or losing its first key.
-                if (snapshot && snapshot->cursor >= word.size() &&
-                    snapshot->text.substr(snapshot->cursor - word.size(), word.size()) == word) {
-                    state.nativeExpected = snapshot;
-                    state.nativeObserved = snapshot;
-                    state.placed = state.terminalWord;
-                    state.terminalWord.clear();
-                    state.plainCommit = false;
-                } else {
-                    state.composition.clear();
-                    clearDirect(state);
-                }
-            }
-            return false;
+        if (!state.terminalProbe.terminal()) return false;
+        if (!terminalCandidate(ic)) {
+            // Option off (default) or identity lost mid-session: still a terminal
+            // mirror. Raw keys only; NativeDirect must not edit it.
+            state.composition.clear();
+            clearDirect(state);
+            return true;
         }
         if (event.isRelease() || event.key().isModifier()) return true;
         const auto key = event.key();
         const auto symbol = fcitx::Key::keySymToUnicode(key.sym());
         const bool textKey = letterOrDigit(symbol);
         const bool backspace = key.sym() == FcitxKey_BackSpace;
+        // xterm drops a multi-character insertText while a key it received is
+        // still down (_keyDownSeen clears only on keyup); a one-character commit
+        // goes through the synthesized keypress and survives. Auto-repeat counts
+        // as held.
+        const bool otherHeld = repeat || std::any_of(state.heldKeys.begin(), state.heldKeys.end(),
+            [&](int held) { return held != event.rawKey().code(); });
+        // Rollover left raw keys in the shell (terminalWord) that differ from
+        // what the engine wants there (terminalCarry + composition). The next
+        // key with nothing else held repairs them in its own single commit.
+        const auto wanted = [&](const openkey::Composition& word) {
+            return openkey::codepoints(state.terminalCarry) + openkey::codepoints(word.text());
+        };
+        const auto shell = openkey::codepoints(state.terminalWord);
+        const bool unrepaired = !shell.empty() && shell != wanted(state.composition);
+        const auto edit = [](const std::u32string& from, const std::u32string& to) {
+            std::size_t same = 0;
+            while (same < from.size() && same < to.size() && from[same] == to[same]) ++same;
+            return std::u32string(from.size() - same, U'\x7f') + to.substr(same);
+        };
+        const auto giveUp = [&](const char* cause) {
+            diagnose(ic, "terminal:raw-word", cause);
+            state.composition.clear();
+            clearDirect(state);
+            return true;
+        };
         if (shortcutKey(key) || (!textKey && !backspace)) {
+            const bool plainSpace = key.sym() == FcitxKey_space && !(key.states() & fcitx::KeyState::SimpleMask);
+            if (unrepaired && plainSpace && !otherHeld) {
+                diagnose(ic, "terminal:repaired", "rollover-boundary");
+                state.emitting = true;
+                ic->commitString(openkey::utf8(edit(shell, wanted(state.composition) + U" ")));
+                state.emitting = false;
+                event.filterAndAccept();
+            } else if (unrepaired && plainSpace && !repeat && shell.size() < kTerminalShellLimit) {
+                // Space while the last letter is still down: the space goes in
+                // raw and the finished words are repaired with the next free key.
+                diagnose(ic, "terminal:deferred", "rollover-space");
+                state.terminalCarry += state.composition.text() + " ";
+                state.terminalWord += " ";
+                state.composition.clear();
+                return true;
+            } else if (unrepaired && !otherHeld &&
+                       (key.sym() == FcitxKey_Return || key.sym() == FcitxKey_KP_Enter) &&
+                       !(key.states() & fcitx::KeyState::SimpleMask)) {
+                // Repair, then let Enter itself go native. fcitx emits the commit
+                // before its "not handled" reply, and GNOME applies the commit
+                // before it forwards the key (measured 13/13, alpha.10 notes).
+                diagnose(ic, "terminal:repaired", "rollover-enter");
+                state.emitting = true;
+                ic->commitString(openkey::utf8(edit(shell, wanted(state.composition))));
+                state.emitting = false;
+            } else if (unrepaired) {
+                diagnose(ic, "terminal:raw-word", "rollover-unrepaired");
+            }
             // Boundaries stay native. No reopening earlier words across spaces,
             // cursor movement, Enter/Tab, shortcuts or focus/reset events.
             state.composition.clear();
             clearDirect(state);
             return true;
         }
-        if (state.terminalWord.empty()) {
-            // Do not adopt a native prefix, even if a late spaces-only report
-            // arrives mid-word. We may erase only our own successful commits.
+        if (shell.empty()) {
+            // Never adopt a native prefix. We may erase only our own commits.
             state.composition.clear();
             clearDirect(state);
             if (backspace) return true;
         }
         auto candidate = state.composition;
-        if (!(backspace ? candidate.backspace() : candidate.append(static_cast<char>(symbol)))) {
-            state.composition.clear();
-            clearDirect(state);
+        if (!(backspace ? candidate.backspace() : candidate.append(static_cast<char>(symbol))))
+            return unrepaired ? giveUp("rollover-unrepaired") : (state.composition.clear(), clearDirect(state), true);
+        const auto before = shell;
+        const auto after = wanted(candidate);
+        if (backspace && after.size() + 1 == before.size() && before.compare(0, after.size(), after) == 0) {
+            // A plain erase: the native Backspace is exactly one DEL.
+            state.composition = std::move(candidate);
+            state.terminalWord = openkey::utf8(after);
+            if (state.terminalWord.empty()) clearDirect(state);
             return true;
         }
-        const auto before = openkey::codepoints(state.terminalWord);
-        const auto after = openkey::codepoints(candidate.text());
-        std::size_t same = 0;
-        while (same < before.size() && same < after.size() && before[same] == after[same]) ++same;
-        const auto payload = std::string(before.size() - same, '\x7f') +
-            openkey::utf8(after.substr(same));
+        const auto payload = edit(before, after);
+        if (payload.size() > 1 && otherHeld) {
+            // Rollover: xterm would drop this commit. The key goes in raw now
+            // (xterm writes it like any native key) and the shell word is
+            // tracked as raw text; the next key with nothing else held sends
+            // the usual single commit DEL x (shell - common prefix) + wanted
+            // suffix, which also erases these raw keys. Auto-repeat or a raw
+            // run beyond the limit give up the word (alpha.9 behaviour).
+            if (repeat || before.size() >= kTerminalShellLimit) return giveUp("key-rollover");
+            auto raw = before;
+            if (backspace) raw.pop_back();
+            else raw.push_back(static_cast<char32_t>(symbol));
+            diagnose(ic, "terminal:deferred", "key-rollover");
+            state.composition = std::move(candidate);
+            state.terminalWord = openkey::utf8(raw);
+            if (raw.empty()) {
+                state.composition.clear();
+                clearDirect(state);
+            }
+            return true; // not accepted: the client receives the raw key
+        }
         state.composition = std::move(candidate);
+        // After a commit the shell holds exactly `after`; an earlier word that
+        // was carried is final, so only the current word stays erasable.
+        state.terminalCarry.clear();
         state.terminalWord = state.composition.text();
         state.plainCommit = !state.terminalWord.empty();
         state.emitting = true;
-        if (!payload.empty()) ic->commitString(payload);
+        if (!payload.empty()) ic->commitString(openkey::utf8(payload));
         state.emitting = false;
         event.filterAndAccept();
         return true;
@@ -1405,7 +1514,12 @@ private:
             state.nativeObserved && snapshot && *snapshot == *state.nativeObserved;
         const bool catchingUp = state.nativeAwaitingUpdate && state.nativeExpected && state.nativeObserved &&
             snapshot && nativeStillTyping(*state.nativeObserved, *state.nativeExpected, *snapshot);
-        bool predict = cacheUnmoved || catchingUp || cacheWiped;
+        // VS Code/Cursor before the TerminalProbe has seen an echo: this may be
+        // the xterm.js terminal, which never reports native letters. A predicted
+        // edit there reaches the PTY as appended text (tieengs -> tieêngếng), so
+        // the word stays raw until the editor has echoed a key.
+        const bool unprovenCode = probeCandidate(ic) && !state.terminalProbe.known();
+        bool predict = !unprovenCode && (cacheUnmoved || catchingUp || cacheWiped);
         const bool urlSelection = snapshot && state.nativeExpected &&
             (ic->capabilityFlags() & fcitx::CapabilityFlag::Url) &&
             openkey::selectedUrlCompletion(*state.nativeExpected, *snapshot);
@@ -1423,7 +1537,7 @@ private:
                 state.nativeObserved = snapshot;
                 state.nativeAwaitingUpdate = false;
             } else if (typing && (ours || foreign)) {
-                predict = true;
+                predict = !unprovenCode;
             } else if (!foreign) {
                 state.composition.clear();
                 state.placed.clear();
@@ -1433,7 +1547,7 @@ private:
                 state.nativeAwaitingUpdate = false;
                 state.nativeRawWord = false;
             } else {
-                predict = true;
+                predict = !unprovenCode;
             }
         }
         const bool completion = snapshot && state.nativeExpected && state.nativeCompletion &&
@@ -1542,7 +1656,7 @@ private:
         const bool ownEcho = snapshot && state.nativeExpected && !state.composition.empty() &&
             !state.placed.empty() && !(*snapshot == *state.nativeExpected) &&
             nativeOwnEcho(*state.nativeExpected, *snapshot);
-        if (liveNoise || ownEcho) predict = true;
+        if ((liveNoise || ownEcho) && !unprovenCode) predict = true;
         if (!supported || !snapshot || state.nativeRawWord ||
             (state.nativeAwaitingUpdate && !predict) ||
             (state.nativeExpected && !(*state.nativeExpected == *snapshot) && !completion && !predict)) {
@@ -1968,6 +2082,13 @@ private:
             instance_->inputMethod(lastMemoryContext_) != UnifiedInputMethod) return;
         if (applicationMemory_.remember(lastMemoryKey_, memoryToken(lastMemoryContext_))) saveApplicationMemory();
     }
+    // The GNOME bridge is asked on focus when the identity option is on: for
+    // per-application memory and for recognizing the VS Code/Cursor terminal.
+    bool bridgeEligible(fcitx::InputContext* ic) const {
+        return ic && ic->hasFocus() && *config_.gnomeIdentity && gnomeContext(ic) &&
+            (*config_.rememberApplication || styleFor(ic) == InputStyle::NativeDirect) &&
+            !(ic->capabilityFlags() & fcitx::CapabilityFlags{fcitx::CapabilityFlag::PasswordOrSensitive, fcitx::CapabilityFlag::Disable});
+    }
     bool baseMemoryEligible(fcitx::InputContext* ic) const {
         return *config_.rememberApplication && ic && ic->hasFocus() &&
             !(ic->capabilityFlags() & fcitx::CapabilityFlags{fcitx::CapabilityFlag::PasswordOrSensitive, fcitx::CapabilityFlag::Disable});
@@ -2241,6 +2362,7 @@ private:
         state.nativeAwaitingUpdate = false;
         state.placed.clear();
         state.terminalWord.clear();
+        state.terminalCarry.clear();
         state.preeditDrifted = false;
         state.repairNativePrime = false;
         state.nativePrimeChar = 0;

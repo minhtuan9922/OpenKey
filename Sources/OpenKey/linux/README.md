@@ -269,3 +269,65 @@ Test giả lập canonical UTF-8 kiểm tra `ddaay laf tieengs vieetj` → `đâ
 Không đồng nghĩa đã xác minh VS Code/Cursor thật. Script thủ công chuẩn bị tại
 `/tmp/openkey-e2e/term-alpha7.sh`; chỉ dùng profile tạm, accessibilitySupport=off,
 terminal `cat`, không đổi config thật và không tự bật tùy chọn.
+
+## Beta.2~alpha.9 — terminal VS Code/Cursor nhận diện qua GNOME (thử nghiệm)
+
+Addon 0.2.53. `TerminalDeleteFix` vẫn **mặc định tắt**; nhãn mới: **Gõ dấu trong
+terminal VS Code/Cursor bằng DEL (thử nghiệm)**. Cần `InputStyle=NativeDirect`
+và `UseGnomeApplicationIdentity=True` (GNOME Wayland).
+
+Nguyên nhân alpha.7 không chạy: GNOME ibus báo program `gnome-shell`, và giả định
+"textarea chỉ có khoảng trắng" sai khi commit của addon nằm lại trong textarea.
+Đo trên VS Code 1.148 (xterm.js 6.1, profile tạm, `cat`):
+
+- Accessibility bật (screen reader mode): xterm bỏ qua `insertText` → PTY nhận
+  `tieng ` dù textarea hiện `tiếng`. Chế độ này **không sửa được** trong addon.
+- Accessibility tắt: chữ a-z/0-9 đi thẳng xuống PTY, không vào textarea; chỉ
+  Space và chữ hoa vào textarea. Một commit `\x7f` + `ê` sau `tie` cho `tiê`.
+- Hai commit trong cùng một phím chỉ giữ commit cuối (mutter text-input-v3), và
+  commit nhiều ký tự bị bỏ khi phím trước còn đang giữ (rollover).
+
+Alpha.9:
+
+- Ứng dụng: program `code`/`cursor`… hoặc định danh GNOME bridge
+  (`com.microsoft.VSCode.desktop`, `cursor.desktop`, `code.desktop`, codium…).
+- `TerminalProbe`: chỉ coi là terminal khi một báo cáo surrounding bằng báo cáo
+  trước cộng **đúng** các Space/chữ hoa đã gõ, có chữ thường bị nuốt trước đó
+  (vd. `ls `). Editor echo mọi phím nên không khớp. Kết luận giữ đến khi đổi focus.
+  Từ đầu tiên sau khi focus vào terminal giữ nguyên (gõ thô).
+- Trước khi có bằng chứng editor (một phím chữ thường được echo), NativeDirect
+  trong VS Code/Cursor không dự đoán sửa khi chưa có ACK (tránh `tieêngếng`).
+- Mỗi phím chỉ một commit: N×DEL + đuôi mới. Nếu cần nhiều ký tự mà phím khác
+  đang giữ hoặc auto-repeat, phím đó đi thô và từ dừng sửa (không mất chữ).
+- Terminal đã nhận diện nhưng tùy chọn tắt: phím đi thô, không sửa surrounding.
+- Screen reader mode echo chữ nên không bao giờ được coi là terminal (không DEL).
+
+Yêu cầu phía VS Code/Cursor (người dùng tự đổi): `editor.accessibilitySupport`
+`auto`/`off` và `editor.editContext` mặc định (true). Với
+`accessibilitySupport=on` terminal mất dấu dù có/không có alpha.9.
+Giới hạn tty (canonical, `IUTF8`, `VERASE=^?`) như alpha.7 vẫn áp dụng.
+
+## Beta.2~alpha.10 — gõ nhanh (rollover) trong terminal VS Code/Cursor
+
+Addon 0.2.54. Alpha.9 bỏ cả từ (gõ thô) khi phím mới được nhấn trong lúc phím
+trước chưa nhả, vì xterm.js bỏ một commit nhiều ký tự khi còn phím đang giữ
+(`_keyDownSeen` chỉ xóa ở keyup); commit một ký tự đi qua keypress nên vẫn nhận.
+
+Alpha.10 không hoãn commit theo thời gian và không commit lúc nhả phím:
+
+- Phím cần commit nhiều ký tự mà phím khác đang giữ → phím đi **thô** (xterm ghi
+  như phím thường); addon ghi lại shell đang có gì (`terminalWord`).
+- Phím kế tiếp khi không còn phím nào giữ gửi **một** commit như bình thường:
+  N×DEL (shell − tiền tố chung) + phần đuôi đúng; DEL xóa luôn các phím thô.
+- Space khi không giữ phím: sửa từ trong cùng commit với dấu cách. Space khi còn
+  giữ phím: dấu cách đi thô, từ đã xong được sửa ở phím rảnh kế tiếp
+  (`terminalCarry`, tối đa 64 codepoint).
+- Enter khi không giữ phím: commit sửa trước rồi để Enter đi native. fcitx phát
+  commit trước reply "not handled" và GNOME áp commit trước khi chuyển phím;
+  đo 13/13 + 20 câu rollover ngẫu nhiên, đúng byte.
+- Vẫn gõ thô như alpha.9: auto-repeat, Enter/Space khi còn phím giữ ở cuối dòng,
+  Tab/mũi tên/phím tắt/Escape, đổi focus/reset, Backspace khi không còn chữ.
+
+Kiểm thử sống (VS Code 1.148, profile tạm, `cat`, Simple Telex 1): rollover toàn
+bộ câu `ddaay laf tieengs vieetj` (12 ms) → `ls đây là tiếng việt` 3/3; 20 câu
+rollover ngẫu nhiên (xác suất 0.3–0.9, 8–12 ms) → đúng byte 20/20.

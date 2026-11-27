@@ -1,0 +1,103 @@
+#pragma once
+#include "DirectInput.h"
+#include <algorithm>
+#include <cctype>
+#include <optional>
+#include <string>
+
+namespace openkey {
+
+// VS Code / Cursor desktop or program identities whose integrated terminal is
+// xterm.js. Identity alone never enables terminal edits: the editor of the same
+// application must keep NativeDirect. See TerminalProbe.
+inline bool codeTerminalApplication(std::string id) {
+    const auto slash = id.find_last_of('/');
+    if (slash != std::string::npos) id.erase(0, slash + 1);
+    std::transform(id.begin(), id.end(), id.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (id.ends_with(".desktop")) id.resize(id.size() - 8);
+    return id == "code" || id == "code-insiders" || id == "code-oss" || id == "codium" ||
+        id == "com.microsoft.vscode" || id == "com.microsoft.vscodeinsiders" ||
+        id == "com.vscodium.codium" || id == "cursor";
+}
+
+// Recognizes the xterm.js helper textarea from its surrounding-text reports.
+//
+// Observed with VS Code 1.148 / xterm.js 6.1 on GNOME Wayland (screen reader
+// mode off): xterm cancels the keydown of a-z/0-9/punctuation and writes the key
+// straight to the PTY, so those keys never reach the textarea that the IM sees.
+// Space and Shift+A-Z go through keypress and DO land in the textarea. An editor
+// (EditContext or textarea) echoes every inserted key.
+//
+// Verdict Terminal requires: only plain a-z/A-Z/0-9/Space keys passed natively
+// since the previous report, and the new report equals that report plus ONLY the
+// typed spaces/capitals, where a swallowed key precedes a kept one. A partial or
+// late editor report is always a prefix of base+typed and therefore cannot match.
+//
+// Verdict Editor (the opposite proof) requires a report that equals the previous
+// one plus EVERY typed key, including a lowercase letter or digit, which the
+// xterm.js textarea never receives. Until one verdict is reached the caller must
+// not predict unacknowledged edits: in the terminal they would reach the PTY as
+// appended text (tieengs -> tieêngếng).
+// Navigation, Backspace, shortcuts or IM edits void the window. The verdict is
+// sticky for the focus session; reset() on focus in/out.
+class TerminalProbe {
+public:
+    void reset() { terminal_ = editor_ = false; base_.reset(); typed_.clear(); voided_ = false; }
+    bool terminal() const { return terminal_; }
+    bool editor() const { return editor_; }
+    bool known() const { return terminal_ || editor_; }
+    // Baseline before any report in this focus session: the cache at the first key.
+    void prime(const std::optional<Snapshot>& snapshot) {
+        if (terminal_ || base_ || voided_ || !typed_.empty()) return;
+        if (atEnd(snapshot)) base_ = snapshot;
+    }
+    // A key the client received natively.
+    void nativeKey(char32_t ch) {
+        if (terminal_ || voided_) return;
+        if (!plain(ch) || typed_.size() >= 256) { invalidate(); return; }
+        typed_.push_back(ch);
+    }
+    // A non-text key, a shortcut or an IM edit: the next report is not comparable.
+    void invalidate() { if (!terminal_) { voided_ = true; typed_.clear(); } }
+    // A surrounding-text report. Returns true when it establishes the verdict.
+    bool observe(const std::optional<Snapshot>& snapshot) {
+        if (terminal_) return false;
+        const bool comparable = base_ && !voided_ && snapshot;
+        terminal_ = !editor_ && comparable && matches(*base_, typed_, *snapshot);
+        editor_ = editor_ || (comparable && echoed(*base_, typed_, *snapshot));
+        base_ = atEnd(snapshot) ? snapshot : std::nullopt;
+        typed_.clear();
+        voided_ = false;
+        return terminal_;
+    }
+    static bool matches(const Snapshot& base, const std::u32string& typed, const Snapshot& now) {
+        std::u32string kept;
+        bool swallowed = false, keptAfterSwallow = false;
+        for (const auto ch : typed) {
+            if (!plain(ch)) return false;
+            if (echoes(ch)) { kept.push_back(ch); keptAfterSwallow = keptAfterSwallow || swallowed; }
+            else swallowed = true;
+        }
+        return keptAfterSwallow && atEnd(base) && atEnd(now) &&
+            now.text.size() == base.text.size() + kept.size() &&
+            now.text.compare(0, base.text.size(), base.text) == 0 &&
+            now.text.compare(base.text.size(), kept.size(), kept) == 0;
+    }
+    static bool echoed(const Snapshot& base, const std::u32string& typed, const Snapshot& now) {
+        const bool proof = std::any_of(typed.begin(), typed.end(), [](char32_t ch) { return plain(ch) && !echoes(ch); });
+        return proof && std::all_of(typed.begin(), typed.end(), plain) && atEnd(base) && atEnd(now) &&
+            now.text == base.text + typed;
+    }
+private:
+    static bool plain(char32_t ch) {
+        return (ch >= U'a' && ch <= U'z') || (ch >= U'A' && ch <= U'Z') || (ch >= U'0' && ch <= U'9') || ch == U' ';
+    }
+    static bool echoes(char32_t ch) { return ch == U' ' || (ch >= U'A' && ch <= U'Z'); }
+    static bool atEnd(const Snapshot& value) { return value.cursor == value.anchor && value.cursor == value.text.size(); }
+    static bool atEnd(const std::optional<Snapshot>& value) { return value && atEnd(*value); }
+    bool terminal_ = false, editor_ = false, voided_ = false;
+    std::optional<Snapshot> base_;
+    std::u32string typed_;
+};
+
+} // namespace openkey

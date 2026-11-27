@@ -116,6 +116,57 @@ private:
     }
     void updatePreeditImpl() override {}
 };
+// VS Code/Cursor integrated terminal (xterm.js, screen reader off) behind GNOME's
+// ibus bridge: native a-z go to the PTY only, Space/A-Z also land in the helper
+// textarea the IM sees. Commits land in both; the PTY applies DEL as erase.
+class XtermClient : public fcitx::InputContext {
+public:
+    explicit XtermClient(fcitx::InputContextManager& manager) : InputContext(manager, "gnome-shell") {
+        created();
+        setCapabilityFlags(fcitx::CapabilityFlags{fcitx::CapabilityFlag::Preedit,
+            fcitx::CapabilityFlag::FormattedPreedit, fcitx::CapabilityFlag::SurroundingText});
+        report();
+    }
+    ~XtermClient() override { destroy(); }
+    const char* frontend() const override { return "ibus"; }
+    std::u32string pty, textarea;
+    unsigned dels = 0, deletions = 0;
+    void tap(char ch) {
+        const fcitx::Key key(fcitx::Key::keySymFromUnicode(static_cast<unsigned char>(ch)), fcitx::KeyStates{}, 10 + ch);
+        fcitx::KeyEvent press(this, key);
+        if (!keyEvent(press)) {
+            pty.push_back(static_cast<char32_t>(ch));
+            if (ch == ' ' || (ch >= 'A' && ch <= 'Z')) { textarea.push_back(static_cast<char32_t>(ch)); report(); }
+        }
+        fcitx::KeyEvent release(this, key, true);
+        keyEvent(release);
+    }
+    void type(const std::string& text) { for (const char ch : text) tap(ch); }
+    std::string text() const { return openkey::utf8(pty); }
+private:
+    void report() {
+        const auto size = static_cast<unsigned>(textarea.size());
+        surroundingText().setText(openkey::utf8(textarea), size, size);
+        updateSurroundingText();
+    }
+    void commitStringImpl(const std::string& value) override {
+        for (const auto ch : openkey::codepoints(value)) {
+            if (ch == U'\x7f') { ++dels; if (!pty.empty()) pty.pop_back(); }
+            else pty.push_back(ch);
+        }
+        textarea += openkey::codepoints(value);
+        report();
+    }
+    // Only the textarea changes; the PTY never sees a surrounding deletion.
+    void deleteSurroundingTextImpl(int offset, unsigned int size) override {
+        ++deletions;
+        if (offset <= 0 && static_cast<unsigned>(-offset) <= textarea.size() && size <= static_cast<unsigned>(-offset))
+            textarea.erase(textarea.size() + offset, size);
+        report();
+    }
+    void forwardKeyImpl(const fcitx::ForwardKeyEvent&) override {}
+    void updatePreeditImpl() override {}
+};
 } // namespace
 
 int main(int argc, char** args) {
@@ -677,6 +728,31 @@ int main(int argc, char** args) {
     require(*memorySnapshot().valueByPath("IdentityStatus") == "connected" && memorySnapshot().valueByPath("CurrentApplication")->empty(),
         "Empty valid focus is connected but must not identify an application");
     gnome.focusOut();
+    // TerminalDeleteFix: the GNOME identity names VS Code, and the textarea
+    // pattern proves the terminal; Chrome with the same pattern gets no DEL.
+    {
+        fcitx::RawConfig terminalOn;
+        terminalOn.setValueByPath("InputStyle", "NativeDirect");
+        terminalOn.setValueByPath("TerminalDeleteFix", "True");
+        engine->setConfig(terminalOn);
+        for (const auto* desktop : {"com.microsoft.VSCode.desktop", "google-chrome.desktop"}) {
+            app = desktop; ++serial; changed(); co_await pump(10);
+            XtermClient terminal(instance.inputContextManager());
+            terminal.focusIn(); co_await pump();
+            instance.setCurrentInputMethod(&terminal, "openkey-telex", false); co_await pump();
+            terminal.type("ls ddaay laf tieengs vieetj");
+            const bool code = std::string(desktop) == "com.microsoft.VSCode.desktop";
+            require(code ? terminal.text() == "ls đây là tiếng việt" && terminal.dels > 0 && terminal.deletions == 0
+                         : terminal.dels == 0,
+                "VS Code terminal behind the GNOME bridge must type through DEL; Chrome never");
+            terminal.focusOut();
+        }
+        fcitx::RawConfig terminalOff;
+        terminalOff.setValueByPath("InputStyle", "Preedit");
+        terminalOff.setValueByPath("TerminalDeleteFix", "False");
+        engine->setConfig(terminalOff);
+        app = "google-chrome.desktop"; ++serial; changed(); co_await pump(10);
+    }
     shell.releaseName("org.gnome.Shell"); co_await pump();
     gnome.focusIn(); co_await pump();
     require(instance.inputMethod(&gnome) == "openkey-vni", "Absent extension owner must not restore stale identity");

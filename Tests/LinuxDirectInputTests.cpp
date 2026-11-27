@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -44,9 +45,18 @@ public:
     unsigned deletions = 0, commits = 0, nonemptyPreedits = 0, synthesized = 0;
     bool dropNonAsciiDeletes = false;
     bool dropAllDeletes = false;
-    bool terminalDel = false;
-    unsigned terminalDels = 0;
-    std::string reportedWhitespace = "   ";
+    // xterm.js helper textarea of the VS Code/Cursor integrated terminal,
+    // screen reader mode off (VS Code 1.148, xterm.js 6.1, GNOME Wayland,
+    // traced 2026-11-27): `document` is the PTY line (canonical IUTF8, DEL
+    // erases one character); `textarea` is what the IM sees. Native a-z/0-9/
+    // punctuation go to the PTY only; Space and A-Z also land in the textarea;
+    // Enter clears it. IM commits reach the PTY and are appended verbatim to
+    // the textarea; deleteSurroundingText edits only the textarea. While a key
+    // is held (`xtermHeld`) a multi-character commit is dropped by xterm's
+    // keydown/keypress dedupe. `screenReader` also echoes native letters.
+    bool xterm = false, xtermHeld = false, screenReader = false;
+    std::u32string textarea;
+    unsigned terminalDels = 0, droppedMulti = 0;
     bool holdSurrounding = false;
     bool completeNative = false, completeCommits = false, selectionAwareDeletes = false;
     bool deletionKeepsSelection = false;
@@ -90,13 +100,12 @@ public:
     bool silencing = false;
     void report() {
         if (holdSurrounding || silencing) return;
-        Notification value = terminalDel ? Notification{reportedWhitespace,
-            static_cast<unsigned>(reportedWhitespace.size()), static_cast<unsigned>(reportedWhitespace.size())} :
-            Notification{text(), cursor, anchor};
-        // xterm reports after textarea whitespace changes, not after native
-        // letter keys. Repeated unchanged reports would falsely ACK a native
-        // first letter and reproduce the old append bug instead of alpha.6.
-        if (terminalDel && surroundingText().isValid() &&
+        const auto area = openkey::utf8(textarea);
+        Notification value = xterm ? Notification{area, static_cast<unsigned>(textarea.size()),
+            static_cast<unsigned>(textarea.size())} : Notification{text(), cursor, anchor};
+        // xterm reports only when its textarea changes, never after a native
+        // lowercase letter. Do not repeat an unchanged report.
+        if (xterm && surroundingText().isValid() &&
             surroundingText().text() == value.text && surroundingText().cursor() == value.cursor &&
             surroundingText().anchor() == value.anchor) return;
         if (delayed) notifications.push_back(value);
@@ -132,10 +141,28 @@ public:
     void raw(const fcitx::Key& key, bool release = false) {
         if (release || key.isModifier()) return;
         ++forwarded;
+        if (xterm) { xtermKey(key); return; }
         silencing = silentEdits && (key.sym() == FcitxKey_BackSpace || key.sym() == FcitxKey_Delete ||
             (key.states() & fcitx::KeyState::Ctrl));
         rawImpl(key);
         silencing = false;
+    }
+    void xtermKey(const fcitx::Key& key) {
+        if (key.states() & fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super}) return;
+        if (key.sym() == FcitxKey_Return || key.sym() == FcitxKey_KP_Enter) {
+            document.push_back(U'\n');
+            cursor = anchor = static_cast<unsigned>(document.size());
+            textarea.clear();
+            report();
+        } else if (key.sym() == FcitxKey_BackSpace) {
+            if (cursor) { document.erase(--cursor, 1); anchor = cursor; }
+        } else {
+            const auto ch = fcitx::Key::keySymToUnicode(key.sym());
+            if (ch < 32 || ch >= 127) return;
+            document.insert(cursor++, 1, ch);
+            anchor = cursor;
+            if (screenReader || ch == U' ' || (ch >= U'A' && ch <= U'Z')) { textarea.push_back(ch); report(); }
+        }
     }
     void rawImpl(const fcitx::Key& key) {
         if (key.states() & fcitx::KeyStates{fcitx::KeyState::Ctrl, fcitx::KeyState::Alt,
@@ -192,7 +219,8 @@ private:
         ++commits;
         if (waitingForNativeText) return;
         const auto value = openkey::codepoints(text);
-        if (terminalDel) {
+        if (xterm) {
+            if (xtermHeld && value.size() > 1) { ++droppedMulti; return; }
             for (const auto ch : value) {
                 if (ch == U'\x7f') {
                     ++terminalDels;
@@ -204,6 +232,7 @@ private:
                     anchor = cursor;
                 }
             }
+            textarea += value;
             report();
             return;
         }
@@ -261,6 +290,14 @@ private:
         report();
     }
     void deleteSurroundingTextImpl(int offset, unsigned size) override {
+        if (xterm) {
+            // Only the helper textarea changes; the PTY never sees it.
+            ++deletions;
+            if (offset <= 0 && static_cast<unsigned>(-offset) <= textarea.size() && size <= static_cast<unsigned>(-offset))
+                textarea.erase(textarea.size() + offset, size);
+            report();
+            return;
+        }
         if (chromiumWaylandDeletes) { chromiumWaylandDelete(offset, size); return; }
         require(cursor == anchor || (selectionAwareDeletes && cursor < anchor && anchor == document.size()),
             "Deletion must not operate on an unverified selection");
@@ -409,111 +446,274 @@ int main(int argc, char** args) {
             require(editor.text() == "tiếng ", "Simple Telex Direct boundary");
         }
     }
-    // xterm.js forwards IM commits as PTY bytes; its surrounding textarea
-    // contains only spaces. Model canonical UTF-8 DEL, not surrounding edits.
-    for (const bool enabled : {false, true}) {
+    // alpha.9 TerminalDeleteFix: VS Code/Cursor identity AND a recognized
+    // xterm.js textarea (TerminalProbe). Keys are pressed and released.
+    const auto tap = [&](Editor& editor, const fcitx::Key& key) {
+        const bool accepted = press(*addon, telex, editor, key);
+        press(*addon, telex, editor, key, true);
+        return accepted;
+    };
+    const auto typeKeys = [&](Editor& editor, const std::string& value) {
+        for (unsigned char ch : value) tap(editor, fcitx::Key(fcitx::Key::keySymFromUnicode(ch)));
+    };
+    const auto xtermFixture = [&](const char* program, const char* frontend = "ibus") {
+        auto terminal = std::make_unique<Editor>(instance.inputContextManager(), program);
+        terminal->frontendName = frontend;
+        terminal->xterm = true;
+        terminal->notify({"", 0, 0});
+        activate(*addon, telex, *terminal);
+        return terminal;
+    };
+    const auto terminalOption = [&](bool enabled) {
         style(*addon, "NativeDirect");
         fcitx::RawConfig terminalConfig;
         terminalConfig.setValueByPath("TerminalDeleteFix", enabled ? "True" : "False");
         addon->setConfig(terminalConfig);
-        for (const auto* program : {"code", "code-insiders", "cursor", "/usr/share/code/code", "Code", "Cursor"}) {
-            Editor terminal(instance.inputContextManager(), program);
-            terminal.frontendName = "ibus";
-            terminal.terminalDel = true;
-            terminal.dropAllDeletes = terminal.dropForwarded = true;
-            terminal.report();
-            activate(*addon, telex, terminal);
-            press(*addon, telex, terminal, fcitx::Key(FcitxKey_Return));
-            type(*addon, telex, terminal, "ddaay laf tieengs vieetj");
-            if (terminal.text() != (enabled ? "\nđây là tiếng việt" : "\nddaay laf tieengs vieetj"))
-                std::cerr << "Terminal fixture enabled=" << enabled << " app=" << program << " actual=[" << terminal.text() << "]\n";
-            require(terminal.text() == (enabled ? "\nđây là tiếng việt" : "\nddaay laf tieengs vieetj"),
-                "TerminalDeleteFix Telex opt-in gate");
-            require(terminal.deletions == 0 && terminal.synthesized == 0 && terminal.nonemptyPreedits == 0,
+    };
+    for (const bool enabled : {false, true}) {
+        terminalOption(enabled);
+        for (const auto* program : {"code", "code-insiders", "cursor", "/usr/share/code/code", "Code", "Cursor",
+                                    "codium", "com.microsoft.VSCode.desktop"}) {
+            auto terminal = xtermFixture(program);
+            typeKeys(*terminal, "ls ddaay laf tieengs vieetj");
+            const std::string expected = enabled ? "ls đây là tiếng việt" : "ls ddaay laf tieengs vieetj";
+            if (terminal->text() != expected)
+                std::cerr << "Terminal fixture enabled=" << enabled << " app=" << program << " actual=[" << terminal->text() << "]\n";
+            require(terminal->text() == expected, "TerminalDeleteFix opt-in: PTY receives exact Vietnamese after detection");
+            require(terminal->deletions == 0 && terminal->synthesized == 0 && terminal->nonemptyPreedits == 0,
                 "Terminal correction must use only commits, never preedit/delete/forward");
-            require(enabled ? terminal.terminalDels > 0 : terminal.terminalDels == 0,
-                "Terminal DEL must remain opt-in");
+            require(enabled ? terminal->terminalDels > 0 : terminal->terminalDels == 0, "Terminal DEL must remain opt-in");
         }
     }
-    style(*addon, "NativeDirect");
-    fcitx::RawConfig terminalConfig;
-    terminalConfig.setValueByPath("TerminalDeleteFix", "True");
-    addon->setConfig(terminalConfig);
+    terminalOption(true);
     {
-        Editor terminal(instance.inputContextManager(), "code");
-        terminal.frontendName = "ibus";
-        terminal.terminalDel = true;
-        terminal.reportedWhitespace.clear();
-        terminal.dropAllDeletes = terminal.dropForwarded = true;
-        terminal.report();
-        activate(*addon, telex, terminal);
-        type(*addon, telex, terminal, "goo");
-        require(terminal.text() == "gô", "Terminal goo must transform immediately");
-        type(*addon, telex, terminal, "o");
-        require(terminal.text() == "goo", "Terminal gooo must restore oo immediately");
-        type(*addon, telex, terminal, " ");
-        const auto oldDels = terminal.terminalDels;
-        press(*addon, telex, terminal, fcitx::Key(FcitxKey_BackSpace));
-        type(*addon, telex, terminal, "s");
-        require(terminal.text() == "goos" && terminal.terminalDels == oldDels,
-            "Backspace beyond owned word must not reopen/delete prior text");
+        // Until the textarea pattern is seen, nothing is edited: the first word
+        // after focus stays raw instead of risking an editor.
+        auto terminal = xtermFixture("code");
+        typeKeys(*terminal, "tieengs vieetj");
+        require(terminal->text() == "tieengs việt", "First terminal word before detection stays raw");
+        tap(*terminal, fcitx::Key(FcitxKey_Return));
+        typeKeys(*terminal, "ddaay");
+        require(terminal->text() == "tieengs việt\nđây", "Detection is kept across Enter in the same focus session");
+        fcitx::InputContextEvent out(terminal.get(), fcitx::EventType::InputContextFocusOut);
+        addon->deactivate(telex, out);
+        activate(*addon, telex, *terminal);
+        typeKeys(*terminal, " ddaay");
+        require(terminal->text() == "tieengs việt\nđây ddaay", "Focus change forgets the detection");
     }
-    for (const auto* program : {"gnome-shell", "google-chrome", "not-code", "cursor-other"}) {
-        Editor other(instance.inputContextManager(), program);
-        other.terminalDel = true;
-        other.dropAllDeletes = other.dropForwarded = true;
-        other.report();
-        activate(*addon, telex, other);
-        press(*addon, telex, other, fcitx::Key(FcitxKey_Return));
-        type(*addon, telex, other, "goo");
-        require(other.text() == "\ngoo" && other.terminalDels == 0,
+    {
+        // A native Enter also proves nothing by itself (textarea cleared, but an
+        // editor line can be empty too); only swallowed letters before an echoed
+        // Space/capital count. Capitals echo: "Ls " still detects.
+        auto terminal = xtermFixture("code");
+        typeKeys(*terminal, "Ls tieengs");
+        require(terminal->text() == "Ls tiếng", "Capital letters echo into the xterm textarea");
+    }
+    {
+        // Screen reader mode echoes native letters: never recognized, no DEL.
+        auto terminal = xtermFixture("code");
+        terminal->screenReader = true;
+        typeKeys(*terminal, "ls ddaay laf ");
+        require(terminal->terminalDels == 0, "Screen-reader xterm is not recognized; it must never receive DEL");
+    }
+    {
+        // Rollover: xterm drops a multi-character commit while a key is down.
+        // OpenKey never emits one then: the key goes in raw and the next key
+        // with nothing held repairs the word in one commit (alpha.10).
+        auto terminal = xtermFixture("code");
+        typeKeys(*terminal, "ls viee");
+        const fcitx::Key t(FcitxKey_t, fcitx::KeyStates{}, 28), j(FcitxKey_j, fcitx::KeyStates{}, 44),
+            space(FcitxKey_space, fcitx::KeyStates{}, 65), ret(FcitxKey_Return, fcitx::KeyStates{}, 36);
+        press(*addon, telex, *terminal, t);
+        terminal->xtermHeld = true;
+        require(!press(*addon, telex, *terminal, j), "Rollover tone key must stay native");
+        terminal->xtermHeld = false;
+        press(*addon, telex, *terminal, t, true);
+        press(*addon, telex, *terminal, j, true);
+        require(terminal->text() == "ls viêtj" && terminal->droppedMulti == 0,
+            "Rollover must give a raw tone key, never a dropped multi-character commit");
+        require(tap(*terminal, space), "Space after rollover repairs the word");
+        require(terminal->text() == "ls việt " && terminal->droppedMulti == 0, "Rollover repaired at Space");
+        typeKeys(*terminal, "vieetj");
+        require(terminal->text() == "ls việt việt", "Next word after rollover transforms normally");
+
+        // Repair by the next letter of the same word.
+        auto second = xtermFixture("code");
+        typeKeys(*second, "ls ddaa");
+        const fcitx::Key a(FcitxKey_a, fcitx::KeyStates{}, 38), y(FcitxKey_y, fcitx::KeyStates{}, 29),
+            f(FcitxKey_f, fcitx::KeyStates{}, 41), n(FcitxKey_n, fcitx::KeyStates{}, 57);
+        press(*addon, telex, *second, n);
+        second->xtermHeld = true;
+        require(!press(*addon, telex, *second, f), "Held key: tone stays native");
+        second->xtermHeld = false;
+        press(*addon, telex, *second, n, true);
+        press(*addon, telex, *second, f, true);
+        require(second->text() == "ls đânf", "Raw tone while n is held");
+        typeKeys(*second, "g");
+        require(second->text() == "ls đầng" && second->droppedMulti == 0, "Next free key repairs the raw tone");
+
+        // Chained rollover: every key held over the previous one, Space last
+        // while nothing is held.
+        auto chain = xtermFixture("code");
+        typeKeys(*chain, "ls ");
+        chain->xtermHeld = true;
+        int code = 100;
+        for (const char ch : std::string("tieengs")) {
+            const fcitx::Key key(fcitx::Key::keySymFromUnicode(static_cast<unsigned char>(ch)), fcitx::KeyStates{}, code);
+            press(*addon, telex, *chain, key);
+            if (code > 100) press(*addon, telex, *chain,
+                fcitx::Key(fcitx::Key::keySymFromUnicode(static_cast<unsigned char>("tieengs"[code - 101])), fcitx::KeyStates{}, code - 1), true);
+            ++code;
+        }
+        chain->xtermHeld = false;
+        press(*addon, telex, *chain, fcitx::Key(FcitxKey_s, fcitx::KeyStates{}, code - 1), true);
+        require(chain->droppedMulti == 0, "Chained rollover never emits a dropped commit");
+        require(tap(*chain, space), "Space repairs a chained rollover word");
+        require(chain->text() == "ls tiếng ", "Chained rollover repaired at Space");
+
+        // Unrepairable endings keep the raw word: Enter, Space while held, repeat.
+        auto enter = xtermFixture("code");
+        typeKeys(*enter, "ls viee");
+        press(*addon, telex, *enter, t);
+        enter->xtermHeld = true;
+        press(*addon, telex, *enter, j);
+        enter->xtermHeld = false;
+        press(*addon, telex, *enter, t, true);
+        press(*addon, telex, *enter, j, true);
+        require(!tap(*enter, ret), "Enter stays native");
+        require(enter->text() == "ls việt\n" && enter->droppedMulti == 0,
+            "Enter with nothing held repairs the word first, then goes native");
+        auto heldEnter = xtermFixture("code");
+        typeKeys(*heldEnter, "ls viee");
+        press(*addon, telex, *heldEnter, t);
+        heldEnter->xtermHeld = true;
+        press(*addon, telex, *heldEnter, j);
+        require(!press(*addon, telex, *heldEnter, ret), "Enter while a key is held stays native");
+        heldEnter->xtermHeld = false;
+        for (const auto& key : {t, j, ret}) press(*addon, telex, *heldEnter, key, true);
+        require(heldEnter->text() == "ls viêtj\n" && heldEnter->droppedMulti == 0,
+            "Enter while a key is held keeps the raw word");
+        auto tab = xtermFixture("code");
+        typeKeys(*tab, "ls viee");
+        press(*addon, telex, *tab, t);
+        tab->xtermHeld = true;
+        press(*addon, telex, *tab, j);
+        tab->xtermHeld = false;
+        press(*addon, telex, *tab, t, true);
+        press(*addon, telex, *tab, j, true);
+        require(!tap(*tab, fcitx::Key(FcitxKey_Tab)) && tab->text() == "ls viêtj", "Other boundaries keep the raw word");
+        auto heldSpace = xtermFixture("code");
+        typeKeys(*heldSpace, "ls viee");
+        press(*addon, telex, *heldSpace, t);
+        heldSpace->xtermHeld = true;
+        press(*addon, telex, *heldSpace, j);
+        require(!press(*addon, telex, *heldSpace, space), "Space while a key is held stays native");
+        heldSpace->xtermHeld = false;
+        for (const auto& key : {t, j, space}) press(*addon, telex, *heldSpace, key, true);
+        require(heldSpace->text() == "ls viêtj ", "Space under rollover goes in raw");
+        typeKeys(*heldSpace, "vieetj");
+        require(heldSpace->text() == "ls việt việt" && heldSpace->droppedMulti == 0,
+            "Space under rollover: the next free key repairs the finished word");
+        {
+            // Two words in a row typed entirely under rollover, Space held too.
+            auto twice = xtermFixture("code");
+            typeKeys(*twice, "ls ");
+            twice->xtermHeld = true;
+            int code = 200;
+            std::optional<fcitx::Key> held;
+            for (const char ch : std::string("vieetj rats nhanh")) {
+                const fcitx::Key key(fcitx::Key::keySymFromUnicode(static_cast<unsigned char>(ch)), fcitx::KeyStates{}, code++);
+                press(*addon, telex, *twice, key);
+                if (held) press(*addon, telex, *twice, *held, true);
+                held = key;
+            }
+            twice->xtermHeld = false;
+            press(*addon, telex, *twice, *held, true);
+            require(twice->droppedMulti == 0, "Multi-word rollover never emits a dropped commit");
+            require(!tap(*twice, ret), "Enter stays native");
+            require(twice->text() == "ls việt rát nhanh\n", "Multi-word rollover repaired before Enter");
+        }
+        auto carryEnter = xtermFixture("code");
+        typeKeys(*carryEnter, "ls viee");
+        press(*addon, telex, *carryEnter, t);
+        carryEnter->xtermHeld = true;
+        press(*addon, telex, *carryEnter, j);
+        press(*addon, telex, *carryEnter, space);
+        carryEnter->xtermHeld = false;
+        for (const auto& key : {t, j, space}) press(*addon, telex, *carryEnter, key, true);
+        require(!tap(*carryEnter, ret), "Enter after a carried word stays native");
+        typeKeys(*carryEnter, "ls");
+        require(carryEnter->text() == "ls việt \nls" && carryEnter->droppedMulti == 0,
+            "Enter repairs a carried word before the line ends");
+        auto repeated = xtermFixture("code");
+        typeKeys(*repeated, "ls viee");
+        press(*addon, telex, *repeated, j);
+        repeated->xtermHeld = true;
+        require(!press(*addon, telex, *repeated, j), "Auto-repeat stays native");
+        repeated->xtermHeld = false;
+        press(*addon, telex, *repeated, j, true);
+        require(repeated->droppedMulti == 0, "Auto-repeat never emits a dropped commit");
+    }
+    for (const auto* program : {"gnome-shell", "google-chrome", "not-code", "cursor-other", "code-helper"}) {
+        auto other = xtermFixture(program);
+        typeKeys(*other, "ls goo");
+        // (The xterm model is only a probe target here; these apps are not xterm.)
+        require(other->terminalDels == 0 && other->text().find('\x7f') == std::string::npos,
             "Unidentified and unrelated apps must never receive terminal DEL");
+    }
+    {
+        // An editor of the same application echoes letters: never recognized.
+        Editor editor(instance.inputContextManager(), "code");
+        editor.frontendName = "ibus";
+        activate(*addon, telex, editor);
+        typeKeys(editor, "ls ddaay ");
+        tap(editor, fcitx::Key(FcitxKey_Return));
+        typeKeys(editor, "  ab tieengs");
+        require(editor.text() == "ls đây \n  ab tiếng" && editor.text().find('\x7f') == std::string::npos,
+            "Code editor must keep NativeDirect and never receive DEL");
     }
     for (const auto key : {fcitx::Key(FcitxKey_Return), fcitx::Key(FcitxKey_Tab),
             fcitx::Key(FcitxKey_Left), fcitx::Key(FcitxKey_Home), fcitx::Key(FcitxKey_Escape),
             fcitx::Key(FcitxKey_a, fcitx::KeyState::Ctrl), fcitx::Key(FcitxKey_x, fcitx::KeyState::Alt)}) {
-        Editor terminal(instance.inputContextManager(), "cursor");
-        terminal.terminalDel = true;
-        terminal.report();
-        activate(*addon, telex, terminal);
-        type(*addon, telex, terminal, "goo");
-        const auto dels = terminal.terminalDels;
-        require(!press(*addon, telex, terminal, key), "Terminal navigation and shortcuts must stay native");
-        type(*addon, telex, terminal, "s");
-        require(terminal.terminalDels == dels, "Terminal boundary must release all DEL ownership");
-    }
-    for (const bool reset : {false, true}) {
-        Editor terminal(instance.inputContextManager(), "code");
-        terminal.terminalDel = true;
-        terminal.report();
-        activate(*addon, telex, terminal);
-        type(*addon, telex, terminal, "goo");
-        const auto dels = terminal.terminalDels;
-        if (reset) {
-            fcitx::InputContextEvent event(&terminal, fcitx::EventType::InputContextReset);
-            addon->reset(telex, event);
-        } else {
-            fcitx::InputContextEvent event(&terminal, fcitx::EventType::InputContextFocusOut);
-            addon->deactivate(telex, event);
-            activate(*addon, telex, terminal);
-        }
-        type(*addon, telex, terminal, "s");
-        require(terminal.text() == "gôs" && terminal.terminalDels == dels,
-            "Terminal reset/focus must neither duplicate nor rewrite the previous word");
+        auto terminal = xtermFixture("cursor");
+        typeKeys(*terminal, "ls goo");
+        const auto dels = terminal->terminalDels;
+        require(!tap(*terminal, key), "Terminal navigation and shortcuts must stay native");
+        typeKeys(*terminal, "s");
+        require(terminal->terminalDels == dels, "Terminal boundary must release all DEL ownership");
     }
     {
-        Editor terminal(instance.inputContextManager(), "code");
-        terminal.terminalDel = true;
-        terminal.report();
-        activate(*addon, telex, terminal);
-        type(*addon, telex, terminal, "dd");
-        require(terminal.text() == "đ", "Terminal dd conversion");
-        press(*addon, telex, terminal, fcitx::Key(FcitxKey_BackSpace));
-        require(terminal.text().empty(), "Terminal Backspace must erase one owned UTF-8 character");
-        const auto dels = terminal.terminalDels;
-        require(!press(*addon, telex, terminal, fcitx::Key(FcitxKey_BackSpace)),
-            "Backspace beyond tracked word stays native");
-        require(terminal.terminalDels == dels, "Backspace must not inject DEL past its owned span");
+        auto terminal = xtermFixture("code");
+        typeKeys(*terminal, "ls goo");
+        require(terminal->text() == "ls gô", "Terminal goo must transform immediately");
+        typeKeys(*terminal, "o");
+        require(terminal->text() == "ls goo", "Terminal gooo must restore oo immediately");
+        typeKeys(*terminal, " ");
+        const auto oldDels = terminal->terminalDels;
+        tap(*terminal, fcitx::Key(FcitxKey_BackSpace));
+        typeKeys(*terminal, "s");
+        require(terminal->text() == "ls goos" && terminal->terminalDels == oldDels,
+            "Backspace beyond owned word must not reopen/delete prior text");
+    }
+    {
+        auto terminal = xtermFixture("code");
+        typeKeys(*terminal, "ls goo");
+        const auto dels = terminal->terminalDels;
+        fcitx::InputContextEvent event(terminal.get(), fcitx::EventType::InputContextReset);
+        addon->reset(telex, event);
+        typeKeys(*terminal, "s");
+        require(terminal->text() == "ls gôs" && terminal->terminalDels == dels,
+            "Terminal reset must neither duplicate nor rewrite the previous word");
+    }
+    {
+        auto terminal = xtermFixture("code");
+        typeKeys(*terminal, "ls dd");
+        require(terminal->text() == "ls đ", "Terminal dd conversion");
+        const auto dels = terminal->terminalDels;
+        require(!tap(*terminal, fcitx::Key(FcitxKey_BackSpace)), "Plain erase uses the native Backspace");
+        require(terminal->text() == "ls " && terminal->terminalDels == dels, "Terminal Backspace erases one UTF-8 character");
+        require(!tap(*terminal, fcitx::Key(FcitxKey_BackSpace)), "Backspace beyond tracked word stays native");
+        require(terminal->terminalDels == dels, "Backspace must not inject DEL past its owned span");
     }
     {
         Editor chrome(instance.inputContextManager(), "code");

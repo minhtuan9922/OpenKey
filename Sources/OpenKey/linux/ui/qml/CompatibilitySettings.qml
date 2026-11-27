@@ -63,7 +63,7 @@ ColumnLayout {
         uiPalette: page.uiPalette
         heading: "VS Code — đối chứng trên profile riêng"
         badge: "Không tự sửa settings"
-        description: "Trên máy đã kiểm thử, profile accessible với editor.editContext=false và editor.accessibilitySupport=on gõ được Direct và giữ gợi ý. Đây là kết quả ở profile thử, không bảo đảm mọi phiên bản hoặc backend. Accessibility support có thể thay đổi hành vi editor.\n\nXem hướng dẫn Ubuntu install / VS Code input investigation trong tài liệu dự án. Dùng script scripts/test-vscode-input.sh để tạo profile đối chứng thay vì sửa profile chính; giao diện không chạy script, mở editor hoặc thay cấu hình VS Code."
+        description: "Trên máy đã kiểm thử, profile accessible với editor.editContext=false và editor.accessibilitySupport=on gõ được Direct và giữ gợi ý trong editor, nhưng làm terminal tích hợp mất dấu (xterm.js screen reader mode bỏ qua chữ do bộ gõ gửi). Gõ tiếng Việt trong terminal cần editor.accessibilitySupport auto/off; editor.editContext mặc định (true) gõ được trong editor. Đây là kết quả ở profile thử, không bảo đảm mọi phiên bản hoặc backend.\n\nXem hướng dẫn Ubuntu install / VS Code input investigation trong tài liệu dự án. Dùng script scripts/test-vscode-input.sh để tạo profile đối chứng thay vì sửa profile chính; giao diện không chạy script, mở editor hoặc thay cấu hình VS Code."
     }
     InfoCard {
         objectName: "compatibilityScopeCard"
