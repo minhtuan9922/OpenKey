@@ -35,6 +35,25 @@ Sau cập nhật DLL, đóng/mở lại ứng dụng để nạp bản mới. B�
 đạt 1.876 ca mỗi kiến trúc, gồm hàng số, Shift, OEM, lặp phím, lỗi gửi,
 focus và ưu tiên VNI bằng backend giả; nhập phím thật vẫn cần nghiệm thu.
 
+### Ctrl + Alt trong VS Code bị nhận thành ký tự thường
+
+Nếu `Ctrl + Alt + B` chèn `b` thay vì bật/tắt vùng chat, kiểm tra cách VS Code
+nhận AltGr khi dùng layout nền Vietnamese. Việc hook OpenKey chuyển tiếp phím
+không bảo đảm VS Code diễn giải modifier thành Ctrl+Alt.
+VS Code có tùy chọn trong User Settings:
+
+```json
+"keyboard.mapAltGrToCtrlAlt": true
+```
+
+Tùy chọn này cũng khiến AltGr được dùng như Ctrl+Alt để khớp shortcut. Không
+đổi keybinding của ứng dụng hoặc layout mặc định Windows. Báo cáo upstream
+[VS Code #283735](https://github.com/microsoft/vscode/issues/283735) mô tả
+cùng hiện tượng, gồm tổ hợp Ctrl+Alt+B. Đây là hướng khắc phục phía VS Code,
+không phải bằng chứng service OpenKey nuốt phím hoặc đã sửa lỗi trên mọi host.
+Sau khi đổi setting, thử lại trong editor và ô nhập chat; nếu chưa cập nhật,
+chạy **Developer: Reload Window**. Nghiệm thu phím thật vẫn cần người dùng xác nhận.
+
 ### Khóa và mở khóa Windows
 
 Engine nhận checkpoint chọn/bỏ chọn từ chính DLL TSF trong editor trên desktop

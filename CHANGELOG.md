@@ -1,5 +1,14 @@
 # OpenKey Change Log
 
+## Windows Fluent 3.0.11 — 2026-12-01
+
+- Cho phép shortcut Ctrl/Alt/Win đi thẳng tới ứng dụng khi profile Caret hoạt động,
+  bỏ qua legacy engine; giữ ưu tiên hotkey chuyển ngôn ngữ/chuyển mã của OpenKey.
+- Ghi nhận cách khắc phục Ctrl+Alt bị VS Code nhận thành AltGr bằng tùy chọn
+  `keyboard.mapAltGrToCtrlAlt`; nghiệm thu phím thật vẫn chờ xác nhận.
+- Đồng bộ phiên bản Windows, giao diện, updater và bộ cài lên 3.0.11;
+  metadata `v3.0.11` / `720899` (`0x000B0003`).
+
 ## Windows Fluent 3.0.10 — 2026-11-02
 
 - Bộ cài online mặc định chỉ có `OpenKey-Setup.exe`, khoảng 5,85 MB; tự tải và

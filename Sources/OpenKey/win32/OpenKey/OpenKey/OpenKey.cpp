@@ -546,6 +546,18 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
 
+	// Caret mode must leave application shortcuts untouched. The caret path
+	// already excludes modifier combinations from tone editing, but allowing
+	// them to continue into the legacy engine can still consume a shortcut
+	// (for example through macro or break-key handling) before the target app
+	// receives it. OpenKey's own switch/convert hotkeys were handled above.
+	if ((_flag & (MASK_CONTROL | MASK_ALT | MASK_WIN)) &&
+		OpenKeyCaretRuntime::State().profile.Active(GetForegroundWindow())) {
+		caretToneRouting.Clear();
+		startNewSession();
+		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+	}
+
 	//if is in english mode
 	const bool caretKeyDown = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
 	const bool caretEligible = vLanguage != 0 && vCodeTable == 0 && !(_flag & (MASK_CONTROL | MASK_ALT | MASK_WIN));
