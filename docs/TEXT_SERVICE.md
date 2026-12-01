@@ -31,6 +31,15 @@ Giữ Shift dùng ký hiệu US; Ctrl/Alt/Win và layout khác được giữ ng
 Test-key không phát phím; nếu không gửi được sự kiện, phím vật lý đi tiếp.
 Không thay layout mặc định hoặc cấu hình bàn phím của Windows.
 
+Ô mật khẩu có thể tắt TSF editing hoặc không cung cấp document context. Bước
+chuẩn hóa hàng số/ký hiệu không phụ thuộc context đọc được và không dùng
+GetText/SetText, clipboard hay engine chuyển dấu. Vẫn bỏ qua secure activation,
+callback ngoài foreground, context không khớp và tổ hợp Ctrl/Alt/Win. Fixture
+kiểm tra `4–9` với password/numeric-password và callback không có context;
+ca không context thất bại trước bản sửa và đạt sau sửa. Đây chưa phải nghiệm
+thu nhập phím thật trong ô password của Chrome/Edge. Cần cập nhật DLL và thoát
+hoàn toàn/mở lại trình duyệt để thử bản mới; không dùng mật khẩu thật để test.
+
 Sau cập nhật DLL, đóng/mở lại ứng dụng để nạp bản mới. Bộ kiểm thử x64/x86
 đạt 1.876 ca mỗi kiến trúc, gồm hàng số, Shift, OEM, lặp phím, lỗi gửi,
 focus và ưu tiên VNI bằng backend giả; nhập phím thật vẫn cần nghiệm thu.

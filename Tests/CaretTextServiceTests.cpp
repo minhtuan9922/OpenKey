@@ -498,6 +498,31 @@ namespace {
         doc.text = L"a"; doc.caret = doc.selectedEnd = 1;
         service->OnKeyDown(context.Get(), '1', 0, &eaten);
         Check(eaten && doc.text == L"\u00e1" && rawCharacters == L"01234567891", "VNI correction wins over raw digit normalization");
+        settings = {}; rawCharacters.clear();
+        for (int kind : {1, 2}) {
+            doc.password = kind; doc.maxRead = 0;
+            const auto oldWrites = doc.writes;
+            for (UINT key = '4'; key <= '9'; ++key) {
+                service->OnTestKeyDown(context.Get(), key, 0, &eaten);
+                Check(eaten, "password test-key permits layout-only digit normalization");
+                service->OnKeyDown(context.Get(), key, 0, &eaten);
+                Check(eaten && rawCharacters.back() == key, "password digit keeps its US value");
+                service->OnKeyUp(context.Get(), key, 0, &eaten);
+            }
+            Check(doc.maxRead == 0 && doc.writes == oldWrites, "password normalization never reads or writes text");
+        }
+        // Browser password controls may remove the document context entirely.
+        // Plain layout translation must not require a readable TSF document.
+        service->OnSetFocus(nullptr, nullptr);
+        rawCharacters.clear();
+        for (UINT key = '4'; key <= '9'; ++key) {
+            service->OnTestKeyDown(nullptr, key, 0, &eaten);
+            Check(eaten && rawCharacters.size() == key - '4', "contextless test-key does not inject");
+            service->OnKeyDown(nullptr, key, 0, &eaten);
+            Check(eaten && rawCharacters.back() == key, "contextless password digit is normalized");
+            service->OnKeyUp(nullptr, key, 0, &eaten);
+        }
+        Check(rawCharacters == L"456789", "contextless digits are delivered exactly once");
         service->Deactivate(); service->Release(); settings = {};
         Check(objects == 0, "raw key fixtures release COM objects");
     }
