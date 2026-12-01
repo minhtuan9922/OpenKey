@@ -103,7 +103,7 @@ Name: "{userprograms}\OpenKey Fluent\OpenKey Settings"; Filename: "{app}\OpenKey
 Name: "{userdesktop}\OpenKey"; Filename: "{app}\{code:EngineName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{code:EngineName}"; Description: "{cm:StartApp}"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent unchecked runasoriginaluser
+Filename: "{app}\{code:EngineName}"; Description: "{cm:StartApp}"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
 #include "RuntimePolicy.iss"
