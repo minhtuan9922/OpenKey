@@ -73,6 +73,53 @@ public:
     // the whole selection; Textfield::ExtendSelectionAndDelete extends
     // Range(anchor, caret). commitString then replaces the selection.
     bool chromiumWaylandDeletes = false;
+    // GNOME Mutter (meta-wayland-text-input.c, delete_surrounding): the IM's
+    // character counts become text-input-v3 BYTE lengths measured on Mutter's
+    // cached surrounding text, i.e. the client's LAST report. The client then
+    // deletes that many bytes before its real caret; a split character drops
+    // the request (VS Code 1.148 trace 2026-12-02: lăp + j predicted on the
+    // stale [lap] deleted 2 bytes of "ăp" -> lăpặp, lặpập).
+    bool mutterBytes = false;
+    // Mutter also sends `done` from an idle (defer_done): every request of one
+    // dispatch reaches the client as one double-buffered state, so only the
+    // LAST delete and the LAST commit apply. done() ends a dispatch.
+    bool mutterDone = false;
+    // Qt 6 QWaylandTextInputv3 (Settings typing test, alpha.12 trace
+    // 2026-12-02 14:42): converts Mutter's byte lengths back to characters on
+    // the surrounding text IT LAST SENT, the same stale text Mutter measured,
+    // so a stale-cache delete still removes the right characters. It sends no
+    // surrounding text after an IM edit, only after native keys
+    // (`silentImEdits`): waiting for that report never ends.
+    bool qtStaleBytes = false, silentImEdits = false;
+    std::optional<unsigned> pendingDeleteChars;
+    std::optional<std::size_t> pendingDeleteBytes;
+    std::optional<std::string> pendingCommit;
+    bool deleteBytesBeforeCaret(std::size_t bytes) {
+        unsigned chars = 0;
+        std::size_t covered = 0;
+        while (covered < bytes && chars < cursor) covered += openkey::utf8(document.substr(cursor - ++chars, 1)).size();
+        if (covered != bytes) { ++droppedDeletes; return false; }
+        ++deletions;
+        document.erase(cursor - chars, chars);
+        cursor = anchor = cursor - chars;
+        return true;
+    }
+    void done() {
+        if (!pendingDeleteBytes && !pendingDeleteChars && !pendingCommit) return;
+        if (pendingDeleteChars) {
+            if (*pendingDeleteChars > cursor) ++droppedDeletes;
+            else { ++deletions; document.erase(cursor - *pendingDeleteChars, *pendingDeleteChars); cursor = anchor = cursor - *pendingDeleteChars; }
+        } else if (pendingDeleteBytes) deleteBytesBeforeCaret(*pendingDeleteBytes);
+        if (pendingCommit) {
+            const auto value = openkey::codepoints(*pendingCommit);
+            document.insert(cursor, value);
+            cursor = anchor = cursor + static_cast<unsigned>(value.size());
+        }
+        pendingDeleteBytes.reset();
+        pendingDeleteChars.reset();
+        pendingCommit.reset();
+        if (!silentImEdits) report();
+    }
     unsigned droppedDeletes = 0;
     // Observed on GNOME 50.1 + Chrome 157 (alpha.4 trace, 2026-11-09 14:19):
     // a key forwarded by the IM (gnome-shell _onForwardKeyEvent ->
@@ -89,6 +136,14 @@ public:
     // Chromium/xterm.js implementation. A native text key reopens IM delivery.
     bool requireNativeAfterEnter = false;
     bool waitingForNativeText = false;
+    // OPK-3 (GNOME 50 + Qt 6.10, ydotool trace 2026-12-02): a key the IM did
+    // not handle reaches the client AFTER an IM edit sent for a later key.
+    // `nativeLag` holds unhandled keys in `lagging` until landNative().
+    bool nativeLag = false;
+    std::deque<fcitx::Key> lagging;
+    void landNative(std::size_t keep = 0) {
+        while (lagging.size() > keep) { const auto key = lagging.front(); lagging.pop_front(); raw(key); }
+    }
     struct Notification { std::string text; unsigned cursor, anchor; };
     std::deque<Notification> notifications;
     std::string text() const { return openkey::utf8(document); }
@@ -218,6 +273,7 @@ private:
     void commitStringImpl(const std::string& text) override {
         ++commits;
         if (waitingForNativeText) return;
+        if (mutterDone) { pendingCommit = text; return; }
         const auto value = openkey::codepoints(text);
         if (xterm) {
             if (xtermHeld && value.size() > 1) { ++droppedMulti; return; }
@@ -299,6 +355,25 @@ private:
             return;
         }
         if (chromiumWaylandDeletes) { chromiumWaylandDelete(offset, size); return; }
+        if (mutterBytes && cursor == anchor && offset < 0 && size == static_cast<unsigned>(-offset)) {
+            const auto cached = openkey::codepoints(surroundingText().text());
+            const auto cachedCursor = surroundingText().cursor();
+            if (size > cachedCursor || cachedCursor > cached.size()) { ++droppedDeletes; return; }
+            const auto bytes = openkey::utf8(cached.substr(cachedCursor - size, size)).size();
+            if (qtStaleBytes) {
+                // Qt maps the bytes back on its own last report (== cached).
+                unsigned chars = 0;
+                std::size_t covered = 0;
+                while (covered < bytes && chars < cachedCursor) covered += openkey::utf8(cached.substr(cachedCursor - ++chars, 1)).size();
+                pendingDeleteChars = chars;
+                pendingDeleteBytes.reset();
+                if (!mutterDone) done();
+                return;
+            }
+            if (mutterDone) { pendingDeleteBytes = bytes; return; }
+            if (deleteBytesBeforeCaret(bytes)) report();
+            return;
+        }
         require(cursor == anchor || (selectionAwareDeletes && cursor < anchor && anchor == document.size()),
             "Deletion must not operate on an unverified selection");
         // A client with no character before the caret ignores the request.
@@ -342,7 +417,10 @@ bool press(fcitx::InputMethodEngine& addon, const fcitx::InputMethodEntry& entry
            Editor& editor, fcitx::Key key, bool release = false) {
     fcitx::KeyEvent event(&editor, key, release);
     addon.keyEvent(entry, event);
-    if (!event.accepted() && !editor.dropUnaccepted) editor.raw(key, release);
+    if (!event.accepted() && !editor.dropUnaccepted) {
+        if (editor.nativeLag && !release && !key.isModifier()) editor.lagging.push_back(key);
+        else editor.raw(key, release);
+    }
     return event.accepted();
 }
 void type(fcitx::InputMethodEngine& addon, const fcitx::InputMethodEntry& entry,
@@ -488,18 +566,85 @@ int main(int argc, char** args) {
     terminalOption(true);
     {
         // Until the textarea pattern is seen, nothing is edited: the first word
-        // after focus stays raw instead of risking an editor.
+        // after focus goes to the PTY raw instead of risking an editor. When the
+        // first echoed Space proves a terminal, the probe's native keys are
+        // replayed through the engine and the raw word is rewritten in one
+        // DEL+commit by the next free key (alpha.14).
         auto terminal = xtermFixture("code");
         typeKeys(*terminal, "tieengs vieetj");
-        require(terminal->text() == "tieengs việt", "First terminal word before detection stays raw");
+        require(terminal->text() == "tiếng việt", "First terminal word is repaired once the terminal is recognized");
+        require(terminal->droppedMulti == 0, "First-word repair must be one commit sent with no key held");
         tap(*terminal, fcitx::Key(FcitxKey_Return));
         typeKeys(*terminal, "ddaay");
-        require(terminal->text() == "tieengs việt\nđây", "Detection is kept across Enter in the same focus session");
+        require(terminal->text() == "tiếng việt\nđây", "Detection is kept across Enter in the same focus session");
         fcitx::InputContextEvent out(terminal.get(), fcitx::EventType::InputContextFocusOut);
         addon->deactivate(telex, out);
         activate(*addon, telex, *terminal);
         typeKeys(*terminal, " ddaay");
-        require(terminal->text() == "tieengs việt\nđây ddaay", "Focus change forgets the detection");
+        if (terminal->text() != "tiếng việt\nđây ddaay") throw std::runtime_error("Focus change forgets the detection: [" + terminal->text() + "]");
+    }
+    {
+        // The first line of a fresh terminal, in the real failing order.
+        auto terminal = xtermFixture("code");
+        typeKeys(*terminal, "ddoocj lapwja");
+        if (terminal->text() != "độc lập") throw std::runtime_error("Fresh terminal first line: [" + terminal->text() + "]");
+        require(terminal->droppedMulti == 0, "Fresh terminal first line never emits a dropped commit");
+        // Both words typed before the report arrives: the probe saw every key.
+        auto both = xtermFixture("code");
+        both->holdSurrounding = true;
+        typeKeys(*both, "ddoocj lap");
+        both->holdSurrounding = false;
+        both->report();
+        typeKeys(*both, "wja");
+        if (both->text() != "độc lập") throw std::runtime_error("Late first report: [" + both->text() + "]");
+        // A first word that needs nothing is left exactly as typed.
+        auto plain = xtermFixture("code");
+        typeKeys(*plain, "ls -la ddaay");
+        require(plain->text() == "ls -la đây", "Plain first words stay untouched");
+        // Enter right after the first word and its Space repairs before Enter.
+        auto enter = xtermFixture("code");
+        typeKeys(*enter, "ddoocj ");
+        require(!tap(*enter, fcitx::Key(FcitxKey_Return)), "Enter stays native");
+        require(enter->text() == "độc \n" && enter->droppedMulti == 0, "Enter repairs the raw first word first");
+        // A capital before the word: the typed keys do not start a word, so the
+        // raw text is kept rather than guessed.
+        // A capital echoes into the xterm textarea too, so it proves no editor:
+        // Dd must not become a DĐ edit before the terminal is recognized. The
+        // raw word stays (it does not start at a boundary the probe can prove).
+        for (const auto& pair : std::vector<std::pair<const char*, const char*>>{
+                 {"Ddoocj lapwja", "Ddoocj lập"}, {"Ddaay tieengs", "Ddaay tiếng"}, {"Awn vieetj", "Awn việt"}}) {
+            auto capital = xtermFixture("code");
+            typeKeys(*capital, pair.first);
+            if (capital->text() != pair.second)
+                throw std::runtime_error(std::string("Capital start keeps the raw word: ") + pair.first + " -> [" + capital->text() + "]");
+            require(capital->deletions == 0, "Capital start: no IM delete before the terminal is proven");
+        }
+        // The same gate must not touch an editor whose document cannot be the
+        // xterm textarea (a second line, or text after the caret).
+        {
+            Editor code(instance.inputContextManager(), "code");
+            code.frontendName = "ibus";
+            code.document = U"x\n";
+            code.cursor = code.anchor = 2;
+            code.report();
+            activate(*addon, telex, code);
+            typeKeys(code, "Ddaay");
+            if (code.text() != "x\nĐây") throw std::runtime_error("Multi-line editor capital start: [" + code.text() + "]");
+            Editor after(instance.inputContextManager(), "code");
+            after.frontendName = "ibus";
+            after.document = U"tail";
+            after.cursor = after.anchor = 0;
+            after.report();
+            activate(*addon, telex, after);
+            typeKeys(after, "Ddaay");
+            if (after.text() != "Đâytail") throw std::runtime_error("Mid-document editor capital start: [" + after.text() + "]");
+        }
+        // The option off keeps every raw key raw.
+        terminalOption(false);
+        auto off = xtermFixture("code");
+        typeKeys(*off, "ddoocj lapwja");
+        require(off->text() == "ddoocj lapwja" && off->terminalDels == 0, "Option off never repairs the first word");
+        terminalOption(true);
     }
     {
         // A native Enter also proves nothing by itself (textarea cleared, but an
@@ -840,8 +985,14 @@ int main(int argc, char** args) {
         activate(*addon, telex, lag);
         lag.delayed = true;
         type(*addon, telex, lag, "tieengs");
+        // OPK-3: no IM edit while a native key is unconfirmed (it may still
+        // arrive after the edit). The second e and every key after it wait
+        // until the client reports the native keys, then replay in order.
+        require(lag.text() == "tie" && lag.deletions == 0 && lag.commits == 0,
+            "Unconfirmed native keys must not be edited");
+        lag.ackAll();
         require(lag.text() == "tiếng" && lag.preedit().empty() && lag.nonemptyPreedits == 0,
-            "Unconfirmed NativeDirect word must still convert");
+            "Unconfirmed NativeDirect word must convert once reported");
         lag.ackAll();
         type(*addon, telex, lag, "j");
         require(lag.text() == "tiệng", "Tone key still belongs to the syllable until a boundary");
@@ -869,9 +1020,10 @@ int main(int argc, char** args) {
         switched.report();
         switched.delayed = true;
         type(*addon, telex, switched, "oo");
+        require(switched.text() == "o" && switched.deletions == 0, "OPK-3: oo edited before the first o was reported");
+        switched.ackAll();
         require(switched.text() == "ô" && switched.preedit().empty() && switched.nonemptyPreedits == 0,
             "NativeDirect focus change left oo raw");
-        switched.ackAll();
         switched.delayed = false;
         type(*addon, telex, switched, " tieen");
         require(switched.text() == "ô tiên", "NativeDirect first word after focus did not convert tieen");
@@ -899,6 +1051,198 @@ int main(int argc, char** args) {
         type(*addon, telex, lateCap, " tieen");
         require(lateCap.text() == "ô tiên" && lateCap.preedit().empty(),
             "tieen stayed raw after the capability arrived");
+    }
+    {
+        // OPK-3: in OpenKey Settings (Qt) ddoocj lapwja gave độc ập / ộcc lập.
+        // Each unhandled key lands only after the IM edit of the NEXT key.
+        // Deleting then removed letters before the late key (ôo -> ộcc).
+        Editor late(instance.inputContextManager());
+        late.frontendName = "ibus";
+        late.nativeLag = true;
+        activate(*addon, telex, late);
+        for (const char ch : std::string("ddoocj lapwja")) {
+            press(*addon, telex, late, fcitx::Key(fcitx::Key::keySymFromUnicode(static_cast<unsigned char>(ch))));
+            late.landNative(1); // the previous key arrives after this key's edit
+        }
+        late.landNative();
+        if (late.text() != "độc lập" || late.nonemptyPreedits != 0)
+            throw std::runtime_error("OPK-3 native keys landing after IM edits: [" + late.text() + "]");
+        // Rollover pairs: two keys before either lands.
+        Editor pair(instance.inputContextManager());
+        pair.frontendName = "ibus";
+        pair.nativeLag = true;
+        activate(*addon, telex, pair);
+        const std::string keys = "ddoocj lapwja";
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            press(*addon, telex, pair, fcitx::Key(fcitx::Key::keySymFromUnicode(static_cast<unsigned char>(keys[i]))));
+            if (i % 2) pair.landNative();
+        }
+        pair.landNative();
+        const auto pairText = pair.text();
+        if (pairText != "độc lập")
+            throw std::runtime_error("OPK-3 rollover pairs: [" + pairText + "]");
+    }
+    for (const bool reported : {true, false}) {
+        // OPK-4 (GNOME Wayland, one shared gnome-shell context): the previous
+        // app's last key was Enter/an arrow (stale cache), then focus moves to
+        // a Qt/VS Code field whose first key arrives before SurroundingText
+        // (caps 1376274 -> 1376338). Re-adopting at the second key orphaned the
+        // native first d: ddoocj -> ddộc. `reported`: the first d's
+        // notification arrives before the second key; otherwise it lags.
+        Editor focus(instance.inputContextManager());
+        focus.frontendName = "ibus";
+        activate(*addon, telex, focus);
+        type(*addon, telex, focus, "abc");
+        press(*addon, telex, focus, fcitx::Key(FcitxKey_Return));
+        {
+            fcitx::InputContextEvent out(&focus, fcitx::EventType::InputContextFocusOut);
+            addon->deactivate(telex, out);
+        }
+        focus.document.clear();
+        focus.cursor = focus.anchor = 0;
+        focus.setCapabilityFlags(fcitx::CapabilityFlags{fcitx::CapabilityFlag::Preedit,
+                                                        fcitx::CapabilityFlag::FormattedPreedit});
+        activate(*addon, telex, focus);
+        focus.delayed = !reported;
+        require(!press(*addon, telex, focus, fcitx::Key(FcitxKey_d)), "OPK-4 first d before SurroundingText");
+        focus.setCapabilityFlags(fcitx::CapabilityFlags{fcitx::CapabilityFlag::Preedit,
+                                                        fcitx::CapabilityFlag::FormattedPreedit,
+                                                        fcitx::CapabilityFlag::SurroundingText});
+        type(*addon, telex, focus, "d");
+        focus.ackAll();
+        focus.delayed = false;
+        focus.report();
+        type(*addon, telex, focus, "oocj lapwja");
+        if (focus.text() != "độc lập" || focus.nonemptyPreedits != 0)
+            throw std::runtime_error("OPK-4 first word after focus with stale cache: [" + focus.text() + "]");
+    }
+    {
+        // OPK-4 in one field: after Enter (stale cache) the second letter of
+        // a word arrived before the client reported the first. Re-adopting
+        // there restarted the word at the second d (ddộc). Lagging ACKs only.
+        Editor lag(instance.inputContextManager());
+        lag.frontendName = "ibus";
+        activate(*addon, telex, lag);
+        type(*addon, telex, lag, "abc");
+        press(*addon, telex, lag, fcitx::Key(FcitxKey_Return));
+        lag.delayed = true;
+        type(*addon, telex, lag, "dd");
+        lag.ackAll();
+        for (const char ch : std::string("oocj lapwja")) {
+            press(*addon, telex, lag, fcitx::Key(fcitx::Key::keySymFromUnicode(static_cast<unsigned char>(ch))));
+            lag.ackAll();
+        }
+        if (lag.text() != "abc\nđộc lập" || lag.nonemptyPreedits != 0)
+            throw std::runtime_error("OPK-4 second letter before ACK after Enter: [" + lag.text() + "]");
+    }
+    for (unsigned lagKeys = 1; lagKeys <= 3; ++lagKeys) {
+        // GNOME text-input-v3 client that NativeDirect may predict for (not an
+        // unproven Code window): every report lags one key. A predicted delete
+        // measured on Mutter's stale cache split ă/ặ (lăpập, lặpập). It must
+        // wait for the report instead, and never duplicate or drop letters.
+        // Several requests in one dispatch collapse to the last (ộc lập).
+        Editor gnome(instance.inputContextManager(), "gnome-shell");
+        gnome.frontendName = "ibus";
+        gnome.mutterBytes = true;
+        gnome.mutterDone = true;
+        activate(*addon, telex, gnome);
+        gnome.delayed = true;
+        // Reports arrive after every lagKeys-th key; with 2+ several held keys
+        // are replayed from one report.
+        unsigned index = 0;
+        for (const char ch : std::string("ddoocj lapwja")) {
+            // The reports queued before this key arrive right after it.
+            auto earlier = ++index % lagKeys == 0 ? gnome.notifications.size() : 0;
+            press(*addon, telex, gnome, fcitx::Key(fcitx::Key::keySymFromUnicode(static_cast<unsigned char>(ch))));
+            gnome.done();
+            while (earlier-- && !gnome.notifications.empty()) {
+                const auto value = gnome.notifications.front();
+                gnome.notifications.pop_front();
+                gnome.notify(value);
+                gnome.done(); // a replay runs inside the report's dispatch
+            }
+        }
+        for (unsigned guard = 0; guard < 64 && !gnome.notifications.empty(); ++guard) {
+            const auto value = gnome.notifications.front();
+            gnome.notifications.pop_front();
+            gnome.notify(value);
+            gnome.done();
+        }
+        if (gnome.text() != "độc lập" || gnome.droppedDeletes != 0)
+            throw std::runtime_error("GNOME stale-cache byte delete, lag " + std::to_string(lagKeys) + ": [" +
+                gnome.text() + "] dropped=" + std::to_string(gnome.droppedDeletes));
+    }
+    {
+        // Qt 6 on GNOME (OpenKey Settings typing test): Mutter measures the
+        // delete on its stale cache, Qt converts it back on the same stale
+        // text, so predicting is correct; Qt never reports after an IM edit.
+        // alpha.12 held j for a report that never came (stale-byte-delete)
+        // and the timeout/Enter committed it raw: độc lăpja on every line.
+        Editor qt(instance.inputContextManager(), "gnome-shell");
+        qt.frontendName = "ibus";
+        qt.mutterBytes = true;
+        qt.mutterDone = true;
+        qt.qtStaleBytes = true;
+        qt.silentImEdits = true;
+        activate(*addon, telex, qt);
+        for (const char ch : std::string("ddoocj lapwja")) {
+            press(*addon, telex, qt, fcitx::Key(fcitx::Key::keySymFromUnicode(static_cast<unsigned char>(ch))));
+            qt.done();
+        }
+        if (qt.text() != "độc lập" || qt.droppedDeletes != 0)
+            throw std::runtime_error("Qt on GNOME stale-cache prediction: [" + qt.text() + "] dropped=" +
+                std::to_string(qt.droppedDeletes));
+    }
+    for (int everyKeyLags = 0; everyKeyLags < 3; ++everyKeyLags) {
+        // VS Code 1.148 editor (EditContext, GNOME Wayland, ydotool trace
+        // 2026-12-02): the surrounding text has text after the caret, so the
+        // TerminalProbe never proves "editor" and NativeDirect does not predict.
+        // The report of an IM edit arrived 10-35 ms later, after the next key:
+        // that key went native and the rest of the word stayed raw
+        // (lapwja -> lặpa / lăpja, ddoocj -> đoocj; alpha.11 gives đoocj lăpja
+        // here). It must wait for the report.
+        Editor code(instance.inputContextManager(), "code");
+        code.frontendName = "ibus";
+        code.document = U"\ntail";
+        code.cursor = code.anchor = 0;
+        code.report();
+        activate(*addon, telex, code);
+        code.delayed = true;
+        // everyKeyLags == 2: VS Code reports a native letter three times; the
+        // middle report has the caret one character back ([độc l|aal..]). The
+        // next key arrives between the middle and the last report.
+        const bool caretLag = everyKeyLags == 2;
+        bool lagging = false;
+        std::optional<Editor::Notification> last;
+        for (const char ch : std::string("ddoocj lapwja")) {
+            const bool accepted = press(*addon, telex, code,
+                fcitx::Key(fcitx::Key::keySymFromUnicode(static_cast<unsigned char>(ch))));
+            if (last) { code.notify(*last); last.reset(); }
+            if (caretLag) {
+                if (!accepted && code.notifications.size() == 1) {
+                    last = code.notifications.front();
+                    code.notifications.clear();
+                    code.notify(*last);
+                    const auto text = openkey::codepoints(last->text);
+                    const auto at = last->cursor - 1;
+                    code.notify({openkey::utf8(text.substr(0, at + 1) + text.substr(at)), at, at});
+                } else {
+                    code.ackAll();
+                }
+                continue;
+            }
+            if (lagging) code.ackAll(); // the previous report lands after this key
+            lagging = everyKeyLags || accepted;
+            if (!lagging) code.ackAll();
+        }
+        if (last) code.notify(*last);
+        code.ackAll();
+        // When even the report of a native letter is late, the second d cannot
+        // be proven to follow the first: the word stays raw, never mixed.
+        const std::string expected = everyKeyLags == 1 ? "ddoocj lập\ntail" : "độc lập\ntail";
+        if (code.text() != expected || code.nonemptyPreedits != 0)
+            throw std::runtime_error("VS Code editor: key before the edit report: [" + code.text() + "]");
+        require(!code.surroundingText().isValid() || code.notifications.empty(), "VS Code fixture drained");
     }
     {
         // Cursor chat sends surrounding text that is not the word at the caret.

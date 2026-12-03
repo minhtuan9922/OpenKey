@@ -228,6 +228,28 @@ bool nativeStillTyping(const openkey::Snapshot& observed, const openkey::Snapsho
     return snap.cursor == snap.text.size() && snap.cursor <= expected.cursor;
 }
 
+// VS Code 1.148 EditContext on GNOME Wayland reports every change three times
+// (ydotool trace 2026-12-02 11:40): [độc la|l ộc] then [độc l|aal ộ] (caret
+// ONE character back, that character repeated after it) then [độc la|al ộ].
+// The middle report is not the document; a key between it and the third
+// report waits. A caret moved by Left keeps the text, so it is not this.
+bool nativeCaretLagReport(const openkey::Snapshot& previous, const openkey::Snapshot& snap) {
+    return snap.cursor == snap.anchor && previous.cursor == previous.anchor && previous.cursor > 0 &&
+        snap.cursor + 1 == previous.cursor && snap.text.size() > snap.cursor &&
+        previous.text.size() >= previous.cursor && snap.text != previous.text &&
+        snap.text.compare(0, snap.cursor, previous.text, 0, snap.cursor) == 0 &&
+        snap.text[snap.cursor] == previous.text[previous.cursor - 1];
+}
+
+// Mutter measures an IM deletion of N characters before the caret on its cached
+// surrounding text (our snapshot), in bytes. It deletes `doomed` only when the
+// N cached characters before the cached caret have the same UTF-8 length.
+bool mutterDeleteMatches(const openkey::Snapshot& cached, const std::u32string& doomed) {
+    const auto count = doomed.size();
+    if (cached.cursor != cached.anchor || cached.cursor < count || cached.cursor > cached.text.size()) return false;
+    return openkey::utf8(cached.text.substr(cached.cursor - count, count)).size() == openkey::utf8(doomed).size();
+}
+
 // A shorter caret-at-end snapshot that still starts like this word is our own
 // delayed echo (delete then commit). A longer buffer, or a caret that is not
 // at its end, is surrounding text for some other span.
@@ -307,6 +329,41 @@ struct State : fcitx::InputContextProperty {
     // First letter typed over a stale cache: adopt the next update as the
     // baseline if the character before its caret is this letter.
     char32_t nativeAdopt = 0;
+    // OPK-4: native letters of the current word that no notification has
+    // confirmed yet (`placed`, no baseline) began on a stale cache. Only a
+    // notification after them can prove where they landed.
+    bool nativePrefixStale = false;
+    // OPK-3: a text key of this word went to the client natively and no
+    // notification has shown it yet. GNOME delivers that key to the client
+    // AFTER an IM edit sent for a later key (ydotool trace 2026-12-02: c then
+    // j 0.3 ms apart, delete 2 + commit ộc landed before c -> ộcc; same race
+    // turned độc lập into độc ập). No IM edit may run while this is set.
+    bool nativeInFlight = false;
+    // Keys that needed an edit while nativeInFlight, held (accepted) in order
+    // until the client reports the native key or kNativeDeferUs passes.
+    std::deque<fcitx::Key> nativeDeferred;
+    bool replayingDeferred = false;
+    // A replayed key had to wait again (unproven Code, edit ACK still pending):
+    // it went back to the front of nativeDeferred and the replay stops.
+    bool redeferred = false;
+    bool deferForced = false; // timeout replay: nothing waits again
+    // The pending report is for an IM edit we sent, not for a native key
+    // (an xterm.js textarea never reports native lowercase letters).
+    bool nativeEditSent = false;
+    uint64_t deferWaitUs = 0; // deadline of the current hold (kNativeDeferUs or kNativeAckWaitUs)
+    // The last surrounding report, and whether it is the middle report of a
+    // VS Code triple (nativeCaretLagReport).
+    std::optional<openkey::Snapshot> lastReport;
+    bool nativeTransient = false;
+    // This client reported one of our IM edits (Chromium/Electron do; Qt 6
+    // on GNOME never does). Reset on focus changes.
+    bool imEditsReported = false;
+    std::optional<openkey::Snapshot> imEditExpected; // text after our last IM edit
+    uint64_t lastReportAt = 0; // CLOCK_MONOTONIC us of the last client report
+    std::unique_ptr<fcitx::EventSourceTime> settleTimer;
+    bool forceAfterSettle = false; // the hold timed out during a report burst
+    bool repairAfterSettle = false; // a prefix repair waits for the burst to end
+    std::unique_ptr<fcitx::EventSourceTime> deferTimer;
     // Diagnostics only: what the client reports around a URL completion clear.
     struct ClearTrace { openkey::Snapshot base; uint64_t started = 0; unsigned events = 0, left = 0; };
     std::optional<ClearTrace> clearTrace;
@@ -406,6 +463,20 @@ public:
                 auto* ic = static_cast<fcitx::InputContextEvent&>(event).inputContext();
                 auto& state = *ic->propertyFor(&factory_);
                 if (!state.active) return;
+                // Held keys (OPK-3) replay once this report has been applied.
+                struct ReplayAfter {
+                    OpenKeyAddon* addon; fcitx::InputContext* ic;
+                    ~ReplayAfter() { addon->replayAfterReport(ic); }
+                } replayAfter{this, ic};
+                {
+                    auto report = openkey::Snapshot::read(ic->surroundingText(), true);
+                    state.nativeTransient = !state.emitting && report && state.lastReport &&
+                        nativeCaretLagReport(*state.lastReport, *report);
+                    if (report && state.imEditExpected && *report == *state.imEditExpected)
+                        state.imEditsReported = true;
+                    state.lastReport = std::move(report);
+                    if (!state.emitting) state.lastReportAt = fcitx::now(CLOCK_MONOTONIC);
+                }
                 traceClear(ic, "update");
                 if (!state.emitting && probeCandidate(ic) &&
                     state.terminalProbe.observe(openkey::Snapshot::read(ic->surroundingText(), true))) {
@@ -414,9 +485,13 @@ public:
                     state.composition.clear();
                     clearDirect(state);
                     diagnose(ic, "terminal:detected", "xterm-textarea");
+                    seedTerminalRepair(ic);
                     return;
                 }
                 if (state.terminalProbe.terminal()) return;
+                if (!state.emitting && state.nativePrefixStale && !state.nativeExpected && !state.nativeObserved)
+                    state.nativePrefixStale = false; // the client reported after those letters
+                if (!state.emitting && styleFor(ic) == InputStyle::NativeDirect && repairNativePrefix(ic)) return;
                 if (styleFor(ic) == InputStyle::NativeDirect &&
                     (state.nativeExpected || state.nativeObserved)) {
                     // deleteSurroundingText notifies before commitString. That
@@ -456,6 +531,7 @@ public:
                     state.nativeCompletion.reset();
                     if (snapshot && state.nativeExpected && *snapshot == *state.nativeExpected) {
                         state.nativeAwaitingUpdate = false;
+                        state.nativeInFlight = false;
                         state.nativeObserved = snapshot;
                     } else if (snapshot && state.nativeExpected &&
                                (ic->capabilityFlags() & fcitx::CapabilityFlag::Url) &&
@@ -465,6 +541,7 @@ public:
                         // the prediction is NOT installed in the client's cache.
                         state.nativeCompletion = snapshot;
                         state.nativeAwaitingUpdate = false;
+                        state.nativeInFlight = false;
                     } else if (snapshot && state.nativeObserved && state.nativeExpected &&
                                nativeStillTyping(*state.nativeObserved, *state.nativeExpected, *snapshot)) {
                         state.nativeObserved = snapshot;
@@ -490,9 +567,11 @@ public:
                         const bool caughtUp = typing && elsewhere && state.nativeExpected && snapshot &&
                             !nativeExpectedSuffix(*state.nativeExpected, *snapshot);
                         if (caughtUp) {
+                            // The placed letters are before the caret: nothing is in flight.
                             state.nativeExpected = snapshot;
                             state.nativeObserved = snapshot;
                             state.nativeAwaitingUpdate = false;
+                            state.nativeInFlight = false;
                             state.nativeCompletion.reset();
                         } else if (typing && (ours || foreign || state.nativeKeepOnReset || state.nativeResetHeld)) {
                             // A shorter echo of this edit, or the editor reset
@@ -661,10 +740,15 @@ public:
 
     void activate(const fcitx::InputMethodEntry& entry, fcitx::InputContextEvent& event) override {
         auto* state = event.inputContext()->propertyFor(&factory_);
+        dropDeferred(event.inputContext());
         dropNativeClear(event.inputContext(), "context-changed");
         state->nativeClearBlocked = false;
         state->active = true;
         state->terminalProbe.reset();
+        state->lastReport.reset();
+        state->nativeTransient = false;
+        state->imEditsReported = false;
+        state->imEditExpected.reset();
         state->heldKeys.clear();
         state->lastReason.clear();
         // EN/VI comes back through activate. A recovery buffer left by the
@@ -728,6 +812,20 @@ public:
             return;
         }
         if (styleFor(ic) == InputStyle::NativeDirect && terminalDeleteKey(ic, event, repeat)) return;
+        if (styleFor(ic) == InputStyle::NativeDirect && !state.nativeDeferred.empty() &&
+            !event.isRelease() && !event.key().isModifier()) {
+            // Keys after a held key keep their order behind it. Letters and
+            // Space can be replayed as text; any other key releases the queue
+            // first (old prediction), then runs as usual.
+            const auto symbol = fcitx::Key::keySymToUnicode(event.key().sym());
+            if (!shortcutKey(event.key()) && (letterOrDigit(symbol) || symbol == U' ') &&
+                state.nativeDeferred.size() < 64) {
+                state.nativeDeferred.push_back(event.key());
+                event.filterAndAccept();
+                return;
+            }
+            flushDeferred(ic, true);
+        }
         if (finishBoundary(ic, event)) return;
         if (styleFor(ic) == InputStyle::CommitOnly) {
             commitOnlyKey(ic, event);
@@ -1286,6 +1384,7 @@ public:
     void deactivate(const fcitx::InputMethodEntry&, fcitx::InputContextEvent& event) override {
         auto* ic = event.inputContext();
         auto& state = *ic->propertyFor(&factory_);
+        dropDeferred(ic);
         dropNativeClear(ic, "context-changed");
         const bool sensitive = static_cast<bool>(ic->capabilityFlags() &
             fcitx::CapabilityFlag::PasswordOrSensitive);
@@ -1309,6 +1408,10 @@ public:
         state.composition.clear();
         state.active = false;
         state.terminalProbe.reset();
+        state.lastReport.reset();
+        state.nativeTransient = false;
+        state.imEditsReported = false;
+        state.imEditExpected.reset();
         state.heldKeys.clear();
         update(ic);
     }
@@ -1340,6 +1443,45 @@ private:
     // input event. DEL (U+007F) then erases one UTF-8 character in a canonical
     // IUTF8 line discipline (bash/readline, cat). This is deliberately opt-in.
     static constexpr std::size_t kTerminalShellLimit = 64; // codepoints of unrepaired shell text
+
+    // alpha.14: the verdict can only come at the first echoed Space/capital, so
+    // the words typed before it went to the PTY raw ("ddoocj lap"). The probe
+    // knows exactly which plain keys those were. Replay them through the engine
+    // and hand the result to the rollover repair: terminalWord is what the shell
+    // holds, terminalCarry/composition what it should hold. The next key with
+    // nothing else held (or Space/Enter) rewrites it in ONE DEL+commit, like a
+    // rollover. Nothing is committed here: the report may land while a key is
+    // down and xterm drops a multi-character commit then. Anything unclear
+    // (option off, text may continue an older word, too long, a key the engine
+    // rejects) leaves the raw text alone.
+    void seedTerminalRepair(fcitx::InputContext* ic) {
+        auto& state = *ic->propertyFor(&factory_);
+        const auto& raw = state.terminalProbe.verdictKeys();
+        if (!terminalCandidate(ic) || raw.empty() || !state.terminalProbe.verdictAtWordStart() ||
+            raw.size() > kTerminalShellLimit) return;
+        openkey::Composition word = state.composition;
+        word.clear();
+        std::u32string carry;
+        for (const auto ch : raw) {
+            if (ch == U' ') {
+                carry += openkey::codepoints(word.text());
+                carry.push_back(U' ');
+                word.clear();
+                continue;
+            }
+            auto candidate = word;
+            if (ch > 0x7e || !candidate.append(static_cast<char>(ch))) {
+                diagnose(ic, "terminal:raw-word", "first-word-rejected");
+                return;
+            }
+            word = std::move(candidate);
+        }
+        if (carry + openkey::codepoints(word.text()) == raw) return; // already what the engine wants
+        diagnose(ic, "terminal:deferred", "first-word-repair");
+        state.terminalCarry = openkey::utf8(carry);
+        state.terminalWord = openkey::utf8(raw);
+        state.composition = std::move(word);
+    }
     bool terminalDeleteKey(fcitx::InputContext* ic, fcitx::KeyEvent& event, bool repeat) {
         auto& state = *ic->propertyFor(&factory_);
         if (!state.terminalProbe.terminal()) return false;
@@ -1480,7 +1622,29 @@ private:
         const bool boundary = shortcutKey(key) || (!textKey && !backspace);
         // A letter after an unreported native edit starts a new word whose
         // baseline is the client's next update, never the stale cache.
-        const bool adopt = textKey && !shortcutKey(key) && state.nativeStale && !state.nativeClear;
+        // OPK-4: a stale cache adopts only at the FIRST letter of a word.
+        // The second letter can arrive before any notification: the first
+        // letter's ACK lags (`nativeAdopt` still pending) or the first letter
+        // went native before GNOME advertised SurroundingText (`placed`
+        // without a baseline). Restarting there orphaned the native first
+        // letter (ddoocj -> ddộc). Keep the word; its native letters become
+        // an unconfirmed prefix that a later notification must show before
+        // the caret. URL fields keep the old behavior (selection-unsafe).
+        const bool letterKey = textKey && !shortcutKey(key) && state.nativeStale && !state.nativeClear;
+        const bool unconfirmedPrefix = !state.placed.empty() && !state.nativeExpected && !state.nativeObserved;
+        const bool adoptPending = letterKey && state.nativeAdopt && !state.composition.empty() &&
+            state.placed == fcitx::utf8::UCS4ToUTF8(state.nativeAdopt) &&
+            !(ic->capabilityFlags() & fcitx::CapabilityFlag::Url);
+        const bool adopt = letterKey && !unconfirmedPrefix && !adoptPending;
+        if (adoptPending) {
+            diagnose(ic, "native:stale-cache", "await-prefix-update");
+            state.nativeAdopt = 0;
+            state.nativeExpected.reset();
+            state.nativeObserved.reset();
+            state.nativeCompletion.reset();
+            state.nativeAwaitingUpdate = false;
+            state.nativePrefixStale = true;
+        }
         if (adopt) {
             diagnose(ic, "native:stale-cache", "adopt-next-update");
             state.composition.clear();
@@ -1536,6 +1700,7 @@ private:
                 state.nativeExpected = snapshot;
                 state.nativeObserved = snapshot;
                 state.nativeAwaitingUpdate = false;
+                state.nativeInFlight = false;
             } else if (typing && (ours || foreign)) {
                 predict = !unprovenCode;
             } else if (!foreign) {
@@ -1584,6 +1749,7 @@ private:
                 const auto after = candidate.text();
                 const auto extra = fcitx::utf8::UCS4ToUTF8(symbol);
                 if (!rewrite || state.placed.empty() || after == state.placed + extra) {
+                    if (state.placed.empty()) state.nativePrefixStale = state.nativeStale;
                     state.composition = std::move(candidate);
                     state.placed.append(extra);
                     state.plainCommit = true;
@@ -1632,11 +1798,15 @@ private:
             const bool landed = !raw.empty() && snapshot->cursor == snapshot->anchor &&
                 snapshot->cursor >= raw.size() &&
                 snapshot->text.compare(snapshot->cursor - raw.size(), raw.size(), raw) == 0;
-            if (!landed) {
+            if (!landed || state.nativePrefixStale) {
                 diagnose(ic, "native:passthrough", "awaiting-surrounding-text");
                 flushUnconfirmed(false);
                 return;
             }
+            // This notification shows the letters at the caret: it is the
+            // client's current state, not the stale cache.
+            state.nativeStale = false;
+            state.nativeInFlight = false;
             state.nativeExpected = snapshot;
             state.nativeObserved = snapshot;
             state.nativeAwaitingUpdate = false;
@@ -1657,6 +1827,33 @@ private:
             !state.placed.empty() && !(*snapshot == *state.nativeExpected) &&
             nativeOwnEcho(*state.nativeExpected, *snapshot);
         if ((liveNoise || ownEcho) && !unprovenCode) predict = true;
+        // VS Code/Cursor editor before an echo proof: predicting is unsafe (it may
+        // be the xterm.js terminal), and passing the key natively mixed raw letters
+        // into a converted word (lapwja -> lặpa/lăpja, ddoocj -> đoocj, ACK of
+        // the previous edit 10-35 ms late). Hold the letter until the client
+        // reports our edit, then replay it on the confirmed text. Only an
+        // edit already sent and exactly validated waits here (nativeEditSent),
+        // never a native key whose report may not come (xterm.js textarea).
+        // The middle report of VS Code's triple (nativeCaretLagEcho) waits too:
+        // the third one follows within milliseconds. Neither can occur in the
+        // xterm.js textarea (no IM edit is validated there; no text after its caret).
+        const bool waitEdit = state.nativeAwaitingUpdate && state.nativeEditSent && state.nativeExpected &&
+            !state.composition.empty() && !state.placed.empty();
+        const bool waitCaret = state.nativeTransient;
+        if (textKey && unprovenCode && supported && snapshot && !state.nativeRawWord && !predict &&
+            (waitEdit || waitCaret) && !state.deferForced) {
+            if (state.replayingDeferred) {
+                state.nativeDeferred.push_front(key);
+                state.redeferred = true;
+                state.deferWaitUs = kNativeAckWaitUs;
+            } else {
+                diagnose(ic, "native:defer", waitEdit ? "awaiting-surrounding-update" : "caret-lag-report");
+                state.nativeDeferred.push_back(key);
+                armDeferTimer(ic, kNativeAckWaitUs);
+            }
+            event.filterAndAccept();
+            return;
+        }
         if (!supported || !snapshot || state.nativeRawWord ||
             (state.nativeAwaitingUpdate && !predict) ||
             (state.nativeExpected && !(*state.nativeExpected == *snapshot) && !completion && !predict)) {
@@ -1769,6 +1966,43 @@ private:
                 native = true;
             }
         }
+        // alpha.14: a capital echoes into the xterm.js textarea too, so a report
+        // equal to the cache after "D" does not prove an editor. Without a
+        // verdict an IM edit (Dd -> Đ) would reach the PTY as appended text
+        // (DĐ). While the document could still be that textarea (caret at the
+        // end of a single line, which the terminal always reports) the word
+        // stays raw until the probe has seen a terminal (the repair then
+        // rewrites it) or an editor echo. Text after the caret or a second
+        // line cannot be the textarea: editors there keep editing.
+        const bool xtermShaped = snapshot && snapshot->cursor == snapshot->anchor &&
+            snapshot->cursor == snapshot->text.size() &&
+            snapshot->text.find(U'\n') == std::u32string::npos;
+        if (!native && !completion && unprovenCode && xtermShaped) {
+            diagnose(ic, "native:passthrough", "terminal-unproven");
+            forget();
+            state.nativeRawWord = !boundary;
+            return;
+        }
+        // OPK-3: an earlier native key of this word may still reach the client
+        // after this edit; deleting now would hit the wrong characters. Hold
+        // this key (and the keys after it) until the client reports the native
+        // key, then replay them in order; see flushDeferred. The cache equal
+        // to the prediction proves every native key arrived.
+        if (state.nativeInFlight && snapshot && state.nativeExpected && *snapshot == *state.nativeExpected)
+            state.nativeInFlight = false;
+        if (!native && state.nativeInFlight && !completion && !state.replayingDeferred) {
+            if (textKey) {
+                diagnose(ic, "native:defer", "native-key-in-flight");
+                state.nativeDeferred.push_back(key);
+                // VS Code reported a native c 38 ms late (trace 12:11:50).
+                armDeferTimer(ic, codeOnGnome(ic) ? kNativeAckWaitUs : kNativeDeferUs);
+                event.filterAndAccept();
+                return;
+            }
+            diagnose(ic, "native:passthrough", "native-key-in-flight");
+            forget(); // Backspace/boundary goes native; the word stays as typed.
+            return;
+        }
         if (!initial && (editBase.cursor != editBase.anchor || editBase.cursor < before.size() ||
                 editBase.text.substr(editBase.cursor - before.size(), before.size()) != before)) {
             forget();
@@ -1787,6 +2021,51 @@ private:
             while (common < before.size() && common < after.size() && before[common] == after[common]) ++common;
             removed = static_cast<unsigned>(before.size() - common);
             insert = after.substr(common);
+            // GNOME: Mutter turns this character count into text-input-v3 BYTES
+            // on its cached surrounding text, the client's last report (see
+            // meta-wayland-text-input.c delete_surrounding). A predicted edit
+            // runs before that report: when the stale characters before the
+            // caret have another UTF-8 length than the ones to delete, the
+            // client deletes the wrong bytes or drops the request (VS Code:
+            // lăp + j on the stale [lap] -> lăpặp, lặpập). Wait for the report.
+            // VS Code on GNOME: a report starts a burst ([độc la|l] [độc l|aal]
+            // [độc la|al] within ~3 ms). Mutter measures a delete on whichever
+            // report it holds; the middle one has the caret one character back
+            // and the delete was dropped (đôc + j -> đôcộc, trace 12:02:20).
+            // Delete only once the burst is over.
+            // Even a forced replay never edits inside a burst: an edit sent
+            // 2 ms after a report deleted ôc and lost the commit ộc (đ lặpa).
+            const bool unsettled = !native && removed && codeOnGnome(ic) &&
+                (state.nativeTransient || fcitx::now(CLOCK_MONOTONIC) < state.lastReportAt + kCodeSettleUs);
+            // Only Chromium/Electron (Code) maps those bytes on its LIVE text.
+            // Qt maps them back on the text it last sent, the same stale text
+            // Mutter used, so the delete is right there; and Qt never reports
+            // after an IM edit, so waiting held j until Enter (độc lăpja).
+            // With the GNOME identity the application family decides; without
+            // it, a client that has reported our IM edit is treated like Code.
+            if (unsettled || (predict && !native && removed && !completion &&
+                editsEchoedOnGnome(ic) && snapshot &&
+                !mutterDeleteMatches(*snapshot, before.substr(before.size() - removed)))) {
+                const char* cause = unsettled ? "report-burst" : "stale-byte-delete";
+                if (textKey && !state.deferForced) {
+                    if (state.replayingDeferred) {
+                        state.nativeDeferred.push_front(key);
+                        state.redeferred = true;
+                        state.deferWaitUs = kNativeAckWaitUs;
+                    } else {
+                        diagnose(ic, "native:defer", cause);
+                        state.nativeDeferred.push_back(key);
+                        armDeferTimer(ic, kNativeAckWaitUs);
+                    }
+                    if (unsettled) armSettleTimer(ic);
+                    event.filterAndAccept();
+                    return;
+                }
+                diagnose(ic, "native:passthrough", cause);
+                forget();
+                state.nativeRawWord = !boundary;
+                return;
+            }
             expected.text.replace(expected.cursor - removed, removed, insert);
             expected.cursor = expected.anchor = expected.cursor - removed + static_cast<unsigned>(insert.size());
         }
@@ -1798,6 +2077,10 @@ private:
         state.nativeExpected = std::move(expected);
         state.nativeAwaitingUpdate = initial || after != before;
         if (initial && adopt) state.nativeAdopt = rawChar;
+        if (native && textKey) state.nativeInFlight = true;
+        else if (initial) state.nativeInFlight = true;
+        state.nativeEditSent = !native;
+        if (!native) state.imEditExpected = state.nativeExpected;
         state.plainCommit = true; // Never re-commit this word on focus/config changes.
         if (!native) {
             state.nativeKeepOnReset = true;
@@ -1819,6 +2102,251 @@ private:
         }
         if (boundary) forget();
         else update(ic);
+    }
+
+    static constexpr uint64_t kNativeDeferUs = 40000;
+    // VS Code report bursts last ~3 ms (2026-12-02 traces); see `unsettled`.
+    static constexpr uint64_t kCodeSettleUs = 8000;
+    // Chromium/Electron applications (VS Code and Cursor included) map Mutter's
+    // byte deletes on their LIVE text and report every IM edit, 10-35 ms late.
+    static bool chromiumFamily(std::string id) {
+        const auto slash = id.find_last_of('/');
+        if (slash != std::string::npos) id.erase(0, slash + 1);
+        std::transform(id.begin(), id.end(), id.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (id.ends_with(".desktop")) id.resize(id.size() - 8);
+        if (openkey::codeTerminalApplication(id)) return true;
+        for (const char* part : {"chrome", "chromium", "brave", "msedge", "microsoft-edge", "vivaldi", "opera",
+                                 "vscode", "codium", "electron", "slack", "discord", "obsidian", "notion",
+                                 "postman", "figma", "signal", "teams"})
+            if (id.find(part) != std::string::npos) return true;
+        return false;
+    }
+    // Does the client behind the shared gnome-shell context report our IM edits
+    // (so a stale Mutter cache can split a character)? Known application
+    // identity decides by family: Qt and GTK map the bytes on the text they last
+    // sent, never report after an IM edit, and a coincidental report must not
+    // make the next edit wait for one (độc lăpja). Without identity, what the
+    // client has reported is the only evidence.
+    bool editsEchoedOnGnome(fcitx::InputContext* ic) const {
+        if (!gnomeContext(ic)) return false;
+        if (codeOnGnome(ic)) return true;
+        if (*config_.gnomeIdentity && memoryFocus_ == ic && bridgeFocus_ && !bridgeFocus_->app.empty())
+            return chromiumFamily(bridgeFocus_->app);
+        return ic->propertyFor(&factory_)->imEditsReported;
+    }
+    bool codeOnGnome(fcitx::InputContext* ic) const {
+        return gnomeContext(ic) && probeCandidate(ic) && !ic->propertyFor(&factory_)->terminalProbe.terminal();
+    }
+    // A report arrived: replay held keys now, or for VS Code on GNOME once its
+    // report burst is over (a replay on the first report hit the middle one).
+    void replayAfterReport(fcitx::InputContext* ic) {
+        auto& state = *ic->propertyFor(&factory_);
+        if (state.nativeDeferred.empty()) return;
+        if (codeOnGnome(ic)) armSettleTimer(ic);
+        else flushDeferred(ic, false);
+    }
+    void armSettleTimer(fcitx::InputContext* ic) {
+        auto& state = *ic->propertyFor(&factory_);
+        const auto at = std::max(fcitx::now(CLOCK_MONOTONIC), state.lastReportAt) + kCodeSettleUs;
+        if (!state.settleTimer) {
+            state.settleTimer = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, at, 1000,
+                [this, weak = ic->watch()](fcitx::EventSourceTime* source, uint64_t) {
+                    source->setEnabled(false);
+                    auto* context = weak.get();
+                    if (!context) return true;
+                    auto& held = *context->propertyFor(&factory_);
+                    if (fcitx::now(CLOCK_MONOTONIC) < held.lastReportAt + kCodeSettleUs) {
+                        armSettleTimer(context); // another report of the burst came in
+                        return true;
+                    }
+                    if (std::exchange(held.repairAfterSettle, false) && styleFor(context) == InputStyle::NativeDirect)
+                        repairNativePrefix(context, true);
+                    flushDeferred(context, std::exchange(held.forceAfterSettle, false));
+                    return true;
+                });
+        }
+        state.settleTimer->setTime(at);
+        state.settleTimer->setOneShot();
+    }
+    // VS Code reported an IM edit up to 45 ms late (trace 2026-12-02 11:40).
+    // After this, the held keys are committed as typed (raw, never guessed).
+    static constexpr uint64_t kNativeAckWaitUs = 200000;
+    void armDeferTimer(fcitx::InputContext* ic, uint64_t waitUs, bool restart = false) {
+        auto& state = *ic->propertyFor(&factory_);
+        if (!state.deferTimer) {
+            state.deferTimer = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC,
+                fcitx::now(CLOCK_MONOTONIC) + waitUs, 1000,
+                [this, weak = ic->watch()](fcitx::EventSourceTime* source, uint64_t) {
+                    source->setEnabled(false);
+                    if (auto* context = weak.get()) {
+                        diagnose(context, "native:defer", "timeout");
+                        auto& held = *context->propertyFor(&factory_);
+                        if (codeOnGnome(context) &&
+                            fcitx::now(CLOCK_MONOTONIC) < held.lastReportAt + kCodeSettleUs) {
+                            // A report just came: finish after its burst, not inside it.
+                            held.forceAfterSettle = true;
+                            armSettleTimer(context);
+                        } else {
+                            flushDeferred(context, true);
+                        }
+                    }
+                    return true;
+                });
+        }
+        if (state.nativeDeferred.size() > 1 && !restart) return; // the first held key sets the deadline
+        state.deferWaitUs = waitUs;
+        state.deferTimer->setTime(fcitx::now(CLOCK_MONOTONIC) + waitUs);
+        state.deferTimer->setOneShot();
+    }
+    // Replay held keys in order. `force`: no report came in time; by then the
+    // native key has reached the client, so the predicted edit is used. A key
+    // that would have gone natively is committed as text instead: the client
+    // applies IM commits in order, so nothing is in flight afterwards.
+    void flushDeferred(fcitx::InputContext* ic, bool force) {
+        auto& state = *ic->propertyFor(&factory_);
+        if (state.nativeDeferred.empty() || state.replayingDeferred || state.emitting) return;
+        if (state.nativeInFlight && !force) return;
+        // GNOME: Mutter sends text-input-v3 `done` from an idle, so every IM
+        // request issued in this dispatch reaches the client as ONE state and
+        // only the last delete+commit applies (meta-wayland-text-input.c
+        // defer_done; ô-edit, commit c, ộc-edit back to back gave `ộc`). Replay
+        // one key per client report; a forced flush is a single raw commit.
+        const bool oneAtATime = gnomeContext(ic);
+        if (force && oneAtATime) {
+            std::string text;
+            for (const auto& key : state.nativeDeferred)
+                if (const auto symbol = fcitx::Key::keySymToUnicode(key.sym())) text += fcitx::utf8::UCS4ToUTF8(symbol);
+            const bool wordEnds = !text.empty() && text.back() == ' ';
+            state.nativeDeferred.clear();
+            if (state.deferTimer) state.deferTimer->setEnabled(false);
+            if (state.settleTimer) state.settleTimer->setEnabled(false);
+            state.forceAfterSettle = false;
+            diagnose(ic, "native:passthrough", "held-keys-raw");
+            state.composition.clear();
+            clearDirect(state);
+            state.nativeRawWord = !wordEnds; // the rest of this word stays as typed
+            if (!text.empty() && !(ic->capabilityFlags() & fcitx::CapabilityFlag::PasswordOrSensitive)) {
+                state.emitting = true;
+                ic->commitString(text);
+                state.emitting = false;
+            }
+            update(ic);
+            return;
+        }
+        state.nativeInFlight = false;
+        state.replayingDeferred = true;
+        state.deferForced = force;
+        state.redeferred = false;
+        unsigned replayed = 0;
+        while (!state.nativeDeferred.empty()) {
+            const auto key = state.nativeDeferred.front();
+            state.nativeDeferred.pop_front();
+            fcitx::KeyEvent replay(ic, key, false);
+            if (!finishBoundary(ic, replay)) nativeDirectKey(ic, replay);
+            if (std::exchange(state.redeferred, false)) break; // back at the front, still waiting
+            ++replayed;
+            if (!replay.accepted()) {
+                const auto symbol = fcitx::Key::keySymToUnicode(key.sym());
+                if (symbol) {
+                    state.emitting = true;
+                    ic->commitString(fcitx::utf8::UCS4ToUTF8(symbol));
+                    state.emitting = false;
+                    // An IM commit now, not a native key: its report will come,
+                    // so the next held key waits for it (ddoocj -> đoocj otherwise).
+                    state.nativeEditSent = true;
+                    // A synchronous client already reported our own commit.
+                    const auto seen = openkey::Snapshot::read(ic->surroundingText(), true);
+                    if (seen && state.nativeExpected && *seen == *state.nativeExpected) {
+                        state.nativeAwaitingUpdate = false;
+                        state.nativeObserved = seen;
+                    }
+                }
+            }
+            state.nativeInFlight = false;
+            if (oneAtATime) break; // the next key after this request's report
+        }
+        state.replayingDeferred = false;
+        state.deferForced = false;
+        // Still holding: a new deadline only after progress (each replayed key
+        // was confirmed); a report that changed nothing keeps the old one.
+        if (state.nativeDeferred.empty()) {
+            if (state.deferTimer) state.deferTimer->setEnabled(false);
+        } else if (replayed) {
+            armDeferTimer(ic, state.deferWaitUs ? state.deferWaitUs : kNativeDeferUs, true);
+            // Qt on GNOME never reports our edit, so no report will release the
+            // next key: continue on a later dispatch, after Mutter's `done`.
+            if (oneAtATime && !codeOnGnome(ic) && !editsEchoedOnGnome(ic)) armSettleTimer(ic);
+        }
+    }
+    // Focus/IM change: the held keys were typed, so they appear as typed.
+    void dropDeferred(fcitx::InputContext* ic) {
+        auto& state = *ic->propertyFor(&factory_);
+        if (state.deferTimer) state.deferTimer->setEnabled(false);
+        if (state.settleTimer) state.settleTimer->setEnabled(false);
+        state.forceAfterSettle = false;
+        std::string text;
+        for (const auto& key : state.nativeDeferred)
+            if (const auto symbol = fcitx::Key::keySymToUnicode(key.sym())) text += fcitx::utf8::UCS4ToUTF8(symbol);
+        state.nativeDeferred.clear();
+        if (text.empty() || (ic->capabilityFlags() & fcitx::CapabilityFlag::PasswordOrSensitive)) return;
+        state.emitting = true;
+        ic->commitString(text);
+        state.emitting = false;
+    }
+
+    // OPK-3: a notification shows every native letter of an unconfirmed word
+    // at a plain caret, so none is in flight any more. Repair the word now,
+    // in one edit, instead of waiting for the next key (which may be Space).
+    bool repairNativePrefix(fcitx::InputContext* ic, bool settled = false) {
+        auto& state = *ic->propertyFor(&factory_);
+        if (state.placed.empty() || state.nativeExpected || state.nativeObserved || state.nativeRawWord ||
+            state.composition.empty() || state.nativeClear || state.nativePrefixStale)
+            return false;
+        if (!(ic->capabilityFlags() & fcitx::CapabilityFlag::SurroundingText) || appendOnlyClient(ic) ||
+            (ic->capabilityFlags() & fcitx::CapabilityFlag::Email) || surroundingTextUnreliable(ic) ||
+            (probeCandidate(ic) && !state.terminalProbe.known()) || state.terminalProbe.terminal())
+            return false;
+        const auto snapshot = openkey::Snapshot::read(ic->surroundingText(), true);
+        const auto raw = openkey::codepoints(state.placed);
+        if (!snapshot || snapshot->cursor != snapshot->anchor || snapshot->cursor < raw.size() ||
+            snapshot->text.compare(snapshot->cursor - raw.size(), raw.size(), raw) != 0)
+            return false;
+        if (!settled && codeOnGnome(ic)) {
+            // VS Code reports each change several times; an edit sent inside
+            // that burst lost its delete (ddđộc). Repair after the burst.
+            state.repairAfterSettle = true;
+            armSettleTimer(ic);
+            return false;
+        }
+        state.nativeStale = false;
+        state.nativeInFlight = false;
+        state.nativeObserved = snapshot;
+        state.nativeExpected = snapshot;
+        state.nativeAwaitingUpdate = false;
+        const auto after = openkey::codepoints(state.composition.text());
+        if (after == raw) return true;
+        std::size_t common = 0;
+        while (common < raw.size() && common < after.size() && raw[common] == after[common]) ++common;
+        const auto removed = static_cast<unsigned>(raw.size() - common);
+        const auto insert = after.substr(common);
+        auto expected = *snapshot;
+        expected.text.replace(expected.cursor - removed, removed, insert);
+        expected.cursor = expected.anchor = expected.cursor - removed + static_cast<unsigned>(insert.size());
+        state.nativeExpected = expected;
+        state.nativeAwaitingUpdate = true;
+        state.nativeKeepOnReset = true;
+        state.placed = openkey::utf8(after);
+        diagnose(ic, "native:repair", "prefix-landed");
+        state.emitting = true;
+        if (removed) ic->deleteSurroundingText(-static_cast<int>(removed), removed);
+        if (!insert.empty()) ic->commitString(openkey::utf8(insert));
+        state.emitting = false;
+        const auto seen = openkey::Snapshot::read(ic->surroundingText(), true);
+        if (seen && *seen == expected) {
+            state.nativeAwaitingUpdate = false;
+            state.nativeObserved = seen;
+        }
+        return true;
     }
 
     // Record what the client must report after an IM edit of the native word.
@@ -1887,6 +2415,7 @@ private:
         state.nativeCompletion.reset();
         if (completion) state.nativeCompletion = snapshot;
         state.nativeAwaitingUpdate = false;
+        state.nativeInFlight = false;
         diagnose(ic, "native:stale-cache", "adopted-update");
         return true;
     }
@@ -2338,6 +2867,10 @@ private:
         if (state.timeout) state.timeout->setEnabled(false);
         state.nativeClear.reset();
         state.nativeAdopt = 0;
+        state.nativePrefixStale = false;
+        state.nativeInFlight = false;
+        state.nativeEditSent = false;
+        state.repairAfterSettle = false;
         state.tracker.clear();
         state.queue.clear();
         state.direct = state.bypass = false;

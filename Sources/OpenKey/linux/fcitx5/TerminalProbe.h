@@ -42,10 +42,16 @@ inline bool codeTerminalApplication(std::string id) {
 // sticky for the focus session; reset() on focus in/out.
 class TerminalProbe {
 public:
-    void reset() { terminal_ = editor_ = false; base_.reset(); typed_.clear(); voided_ = false; }
+    void reset() { terminal_ = editor_ = false; base_.reset(); typed_.clear(); voided_ = false; verdictKeys_.clear(); verdictAtWordStart_ = false; }
     bool terminal() const { return terminal_; }
     bool editor() const { return editor_; }
     bool known() const { return terminal_ || editor_; }
+    // The plain keys that reached the PTY natively before the verdict, in order
+    // (what the report proved): they are exactly the shell text the verdict may
+    // still repair. verdictAtWordStart() is true only when the textarea held
+    // nothing or ended in a space before them, so the first key starts a word.
+    const std::u32string& verdictKeys() const { return verdictKeys_; }
+    bool verdictAtWordStart() const { return verdictAtWordStart_; }
     // Baseline before any report in this focus session: the cache at the first key.
     void prime(const std::optional<Snapshot>& snapshot) {
         if (terminal_ || base_ || voided_ || !typed_.empty()) return;
@@ -65,6 +71,10 @@ public:
         const bool comparable = base_ && !voided_ && snapshot;
         terminal_ = !editor_ && comparable && matches(*base_, typed_, *snapshot);
         editor_ = editor_ || (comparable && echoed(*base_, typed_, *snapshot));
+        if (terminal_) {
+            verdictKeys_ = typed_;
+            verdictAtWordStart_ = base_->text.empty() || base_->text.back() == U' ';
+        }
         base_ = atEnd(snapshot) ? snapshot : std::nullopt;
         typed_.clear();
         voided_ = false;
@@ -97,7 +107,8 @@ private:
     static bool atEnd(const std::optional<Snapshot>& value) { return value && atEnd(*value); }
     bool terminal_ = false, editor_ = false, voided_ = false;
     std::optional<Snapshot> base_;
-    std::u32string typed_;
+    std::u32string typed_, verdictKeys_;
+    bool verdictAtWordStart_ = false;
 };
 
 } // namespace openkey
