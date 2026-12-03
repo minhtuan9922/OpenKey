@@ -515,6 +515,7 @@ Alpha.9:
 Yêu cầu phía VS Code/Cursor (người dùng tự đổi): `editor.accessibilitySupport`
 `auto`/`off` và `editor.editContext` mặc định (true). Với
 `accessibilitySupport=on` terminal mất dấu dù có/không có alpha.9.
+Riêng Cursor không đọc `editor.editContext`; xem mục "Cursor — bật EditContext cho editor" bên dưới.
 Giới hạn tty (canonical, `IUTF8`, `VERASE=^?`) như alpha.7 vẫn áp dụng.
 
 ## Beta.2~alpha.10 — gõ nhanh (rollover) trong terminal VS Code/Cursor
@@ -541,3 +542,29 @@ Alpha.10 không hoãn commit theo thời gian và không commit lúc nhả phím
 Kiểm thử sống (VS Code 1.148, profile tạm, `cat`, Simple Telex 1): rollover toàn
 bộ câu `ddaay laf tieengs vieetj` (12 ms) → `ls đây là tiếng việt` 3/3; 20 câu
 rollover ngẫu nhiên (xác suất 0.3–0.9, 8–12 ms) → đúng byte 20/20.
+
+## Cursor — bật EditContext cho editor (2026-11-27)
+
+Triệu chứng: trong Cursor 3.32 (nền VS Code 1.147), **editor** gõ ra chữ không dấu
+(`tieengs vieetj`), còn **terminal** gõ đúng. Không cần bản OpenKey mới.
+
+Nguyên nhân: Cursor không đọc `editor.editContext`; setting tương ứng là
+`editor.experimentalEditContextEnabled`, bản stable mặc định `false`. Khi tắt,
+editor dùng ô nhập kiểu cũ chỉ giữ ký tự vừa gõ, nên fcitx5 không nhận được
+surrounding text (log: `capabilities=18 … cause=awaiting-surrounding-capability`)
+và OpenKey phải để phím đi thô. VS Code 1.148 bật EditContext sẵn nên không bị.
+Không sửa được trong OpenKey mà không dùng preedit gạch chân.
+
+Cách sửa (trong `settings.json` của Cursor):
+
+```json
+"editor.experimentalEditContextEnabled": true,
+"editor.accessibilitySupport": "off"
+```
+
+Xóa `"editor.editContext": false` nếu có (Cursor bỏ qua dòng này), rồi chạy
+**Developer: Reload Window**.
+
+Kiểm chứng (Cursor profile tạm, Simple Telex 1, alpha.10): editor
+`đang gõ tiếng việt nhanh quá`; terminal (`cat`) `đây là tiếng việt`. Từ đầu tiên
+ngay sau khi chuyển focus vào terminal vẫn giữ thô, như thiết kế alpha.9.
