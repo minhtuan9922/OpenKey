@@ -9,6 +9,7 @@ Button {
     implicitHeight: 36
     leftPadding: 18
     rightPadding: 18
+    implicitWidth: implicitContentWidth + leftPadding + rightPadding
     opacity: enabled || primary ? 1 : 0.6
     background: Rectangle {
         radius: 5
@@ -21,6 +22,8 @@ Button {
         font: button.font
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideNone
+        wrapMode: Text.NoWrap
         color: button.enabled ? (button.primary ? button.uiPalette.accentText : button.uiPalette.text) : button.uiPalette.muted
     }
 }

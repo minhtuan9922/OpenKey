@@ -312,6 +312,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         uiPalette: ui
                         controller: root.applicationMemoryController
+                        inputMethods: root.inputMethodController
                     }
                     ApplicationMemoryBackup {
                         visible: root.pageIndex === 3

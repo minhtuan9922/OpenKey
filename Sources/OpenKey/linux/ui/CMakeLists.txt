@@ -6,7 +6,7 @@ if(Qt6_VERSION VERSION_GREATER_EQUAL "6.8")
     qt_policy(SET QTP0004 NEW)
 endif()
 set(CMAKE_AUTOMOC ON)
-add_library(openkey_settings_model STATIC ApplicationMemoryBackup.cpp ApplicationMemoryBackup.h ApplicationMemoryController.cpp ApplicationMemoryController.h SettingsOverview.cpp SettingsOverview.h SettingsController.cpp SettingsController.h
+add_library(openkey_settings_model STATIC DesktopApplications.cpp DesktopApplications.h ApplicationMemoryBackup.cpp ApplicationMemoryBackup.h ApplicationMemoryController.cpp ApplicationMemoryController.h SettingsOverview.cpp SettingsOverview.h SettingsController.cpp SettingsController.h
     UiPreferences.cpp UiPreferences.h HotkeyOverview.cpp HotkeyOverview.h UiEnvironment.cpp UiEnvironment.h
     TextConverter.cpp TextConverter.h AboutInfo.cpp AboutInfo.h ClipboardBridge.cpp ClipboardBridge.h
     InputConfigBackup.cpp InputConfigBackup.h BackupFiles.cpp BackupFiles.h MacroModel.cpp MacroModel.h InputMethodController.cpp InputMethodController.h FileConversion.cpp FileConversion.h)
@@ -17,10 +17,10 @@ target_link_libraries(openkey_settings_model PUBLIC Qt6::Core Qt6::Gui Qt6::Netw
 target_include_directories(openkey_settings_model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(openkey_settings_model PRIVATE -Wall -Wextra -Wpedantic -Werror)
 qt_add_executable(openkey-settings main.cpp)
-target_sources(openkey-settings PRIVATE SettingsActivation.cpp SettingsActivation.h)
+target_sources(openkey-settings PRIVATE SettingsActivation.cpp SettingsActivation.h ApplicationIconProvider.cpp ApplicationIconProvider.h)
 qt_add_qml_module(openkey-settings
     URI OpenKey.Settings VERSION 1.0 RESOURCE_PREFIX /qt/qml
-    QML_FILES qml/Main.qml qml/UiPalette.qml qml/NavIcon.qml qml/NavButton.qml qml/InfoCard.qml qml/StyleSettings.qml qml/SettingsComboBox.qml
+    QML_FILES qml/Main.qml qml/UiPalette.qml qml/NavIcon.qml qml/NavButton.qml qml/InfoCard.qml qml/StyleSettings.qml qml/SettingsComboBox.qml qml/SettingsIconButton.qml
         qml/DiagnosticsSettings.qml qml/ConfigFeedback.qml qml/SettingsButton.qml qml/SpellingOption.qml qml/HotkeySettings.qml
         qml/ApplicationMemoryBackup.qml qml/ApplicationMemorySettings.qml qml/CompatibilitySettings.qml qml/ConversionSettings.qml qml/AboutSettings.qml qml/PreferencesBackup.qml qml/RuntimeStatus.qml
         qml/TypingTest.qml qml/InputSettingsBackup.qml qml/LegacyConversion.qml qml/MacroSettings.qml qml/ApplicationSettings.qml qml/SettingsTextField.qml qml/SettingsTextArea.qml qml/InputMethodSettings.qml qml/FileConversionSettings.qml)
@@ -57,6 +57,11 @@ if(OPENKEY_BUILD_SMOKE_TESTS)
         add_dependencies(openkey_input_method_controller_tests openkey-service)
     endif()
     set_tests_properties(openkey_input_method_controller_tests PROPERTIES TIMEOUT 30)
+    add_executable(openkey_desktop_applications_tests ${PROJECT_SOURCE_DIR}/Tests/LinuxDesktopApplicationsTests.cpp)
+    target_link_libraries(openkey_desktop_applications_tests PRIVATE openkey_settings_model Qt6::Test)
+    target_compile_options(openkey_desktop_applications_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME openkey_desktop_applications_tests COMMAND openkey_desktop_applications_tests)
+    set_tests_properties(openkey_desktop_applications_tests PROPERTIES TIMEOUT 10)
     add_executable(openkey_macro_model_tests ${PROJECT_SOURCE_DIR}/Tests/LinuxMacroModelTests.cpp)
     target_link_libraries(openkey_macro_model_tests PRIVATE openkey_settings_model Qt6::Test)
     target_compile_options(openkey_macro_model_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)

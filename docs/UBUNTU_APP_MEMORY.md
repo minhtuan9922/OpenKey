@@ -101,8 +101,16 @@ không thay giới hạn của bản alpha.51 khi không dùng extension.
 
 Mở **Ứng dụng & tương thích → Bộ gõ đã nhớ theo ứng dụng**:
 
-- Danh sách hiển thị định danh chính xác và một trong năm bộ gõ đã nhớ.
-  Chọn **Sửa**, chọn bộ gõ rồi **Lưu bộ gõ cho ứng dụng**; hoặc **Xóa** từng mục.
+- Mỗi ứng dụng một dòng, sắp theo tên (không phân biệt hoa/thường và dấu):
+  biểu tượng và tên lấy từ file `.desktop` (XDG data dirs, `~/.local/share`,
+  flatpak/snap exports), định danh chính xác (bỏ `gnome:` và `.desktop`) nằm
+  bên dưới bằng chữ nhỏ. ID `gnome:` không còn file `.desktop` được đánh dấu
+  ⚠ "không còn cài đặt"; ID khác không kiểm tra được nên không bị đánh dấu.
+- Đổi bộ gõ ngay trên dòng bằng ô chọn; xóa bằng nút thùng rác, có **Hoàn tác**
+  vài giây thay cho hộp thoại xác nhận. Ô tìm kiếm khớp tên hoặc định danh, bộ
+  lọc theo bộ gõ. **Xóa mục không còn cài** xóa các mục ⚠ trong một lần ghi;
+  **Xóa tất cả…** cần xác nhận. **Nhớ ứng dụng này** gán bộ gõ đang dùng cho
+  ứng dụng đang nhận diện (không dùng được cho chính OpenKey Settings).
 - Thay đổi chỉ ảnh hưởng lần khôi phục tiếp theo, không đổi bộ gõ đang dùng,
   không thêm bộ gõ vào nhóm. Cần bật ghi nhớ để tự khôi phục.
 - Có thể quản lý bảng nhớ ngay cả khi hai công tắc đang tắt. Bảng nhớ không
@@ -121,9 +129,9 @@ Mở **Ứng dụng & tương thích → Bộ gõ đã nhớ theo ứng dụng**
 Trang đang hiển thị đọc nền mỗi hai giây (từ preview.17), giữ trạng thái
 và các nút trong lúc đọc. Mẫu không đổi không phát thông báo cập nhật; đổi
 ID/trạng thái GNOME không dựng lại danh sách ứng dụng. Nút Đọc lại vẫn là
-thao tác đọc chủ động, có trạng thái loading. Sau thao tác sửa/xóa hoặc lỗi, giữ
-thông báo kết quả và dừng cập nhật định kỳ; chọn **Đọc lại danh sách và trạng
-thái** để tiếp tục. Chỉ đọc không ghi cấu hình hoặc đổi bộ gõ.
+thao tác đọc chủ động, có trạng thái loading. Sau thao tác sửa/xóa thành công hoặc xung đột, trang
+hiện thông báo rồi tự đọc lại và tiếp tục cập nhật định kỳ; các lỗi khác giữ
+thông báo và dừng cập nhật cho tới khi bấm nút đọc lại (⟳). Chỉ đọc không ghi cấu hình hoặc đổi bộ gõ.
 
 API riêng `fcitx://config/addon/openkey/application-memory` dùng
 `ApplicationMemoryView` với `Entries`, `ExpectedEntries`, `CurrentApplication`,
@@ -132,7 +140,7 @@ so sánh baseline trên cùng event thread với học tự động, kiểm tra 
 chỉ công bố runtime sau khi safeSaveAsIni thành công. Baseline cũ, dữ liệu sai,
 trường chỉ đọc hoặc ghi file lỗi giữ nguyên bảng. UI kiểm tra owner, schema,
 preflight và đọc lại kết quả; không tự thử lại khi chưa xác nhận. Sau xung đột,
-đọc lại và chọn **Sửa** lại để lấy giá trị mới nhất.
+trang tự đọc lại; hãy thử lại thao tác.
 
 ## Sao lưu / khôi phục bảng nhớ — UI preview.16
 

@@ -13,6 +13,7 @@
 #include "MacroModel.h"
 #include "InputMethodController.h"
 #include "FileConversion.h"
+#include "ApplicationIconProvider.h"
 #include <cstring>
 #include <QGuiApplication>
 #include <QCommandLineParser>
@@ -97,6 +98,7 @@ int main(int argc, char** argv) {
     MacroModel macros;
     MacroModel appRules(nullptr, true);
     QQmlApplicationEngine engine;
+    engine.addImageProvider("appicon", new ApplicationIconProvider);
     bool warnings = false;
     QObject::connect(&engine, &QQmlApplicationEngine::warnings, &app,
         [&](const QList<QQmlError>&) { warnings = true; });

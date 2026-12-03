@@ -30,7 +30,10 @@ public:
     Q_INVOKABLE void reload();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void update(const QString& application, const QString& expectedMethod, const QString& method);
+    Q_INVOKABLE void remember(const QString& application, const QString& method);
     Q_INVOKABLE void remove(const QString& application, const QString& expectedMethod);
+    Q_INVOKABLE void removeMissing();
+    Q_INVOKABLE void removeAll();
 signals:
     void changed();
     void entriesChanged();
@@ -41,6 +44,7 @@ private:
     bool accept(const QDBusMessage& reply);
     void finish(const QString& result, bool ready = false);
     void edit(const QString& application, const QString& expectedMethod, const QString& method);
+    void removeEntries(bool missingOnly);
     void writeTarget(const QString& baseline, const QString& target);
     void clearPreview();
     void cancelRefresh();

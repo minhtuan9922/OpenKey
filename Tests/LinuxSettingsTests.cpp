@@ -41,9 +41,14 @@ class ApplicationMemoryDouble : public QObject {
     Q_PROPERTY(bool ready MEMBER ready NOTIFY changed)
     Q_PROPERTY(bool busy MEMBER busy NOTIFY changed)
 public:
-    QVariantList rows{QVariantMap{{"application", "gnome:google-chrome.desktop"}, {"method", "openkey-telex"}}};
+    QVariantList rows{
+        QVariantMap{{"application", "gnome:old-tool.desktop"}, {"method", "keyboard-us"}, {"name", "Đồ cũ"},
+            {"identifier", "old-tool"}, {"icon", ""}, {"missing", true}},
+        QVariantMap{{"application", "gnome:google-chrome.desktop"}, {"method", "openkey-telex"}, {"name", "Google Chrome"},
+            {"identifier", "google-chrome"}, {"icon", ""}, {"missing", false}}};
     QString current = "gnome:google-chrome.desktop", identity = "connected", result = "loaded";
-    QString updatedApplication, updatedExpected, updatedMethod, removedApplication;
+    QString updatedApplication, updatedExpected, updatedMethod, removedApplication, rememberedApplication, rememberedMethod;
+    int removeMissingCalls = 0, removeAllCalls = 0;
     bool ready = true, busy = false;
     bool previewReady = false;
     int inspections = 0, restores = 0;
@@ -62,6 +67,9 @@ public:
         ++writes; updatedApplication = app; updatedExpected = expected; updatedMethod = method;
     }
     Q_INVOKABLE void remove(const QString& app, const QString&) { ++writes; removedApplication = app; }
+    Q_INVOKABLE void remember(const QString& app, const QString& method) { ++writes; rememberedApplication = app; rememberedMethod = method; }
+    Q_INVOKABLE void removeMissing() { ++writes; ++removeMissingCalls; }
+    Q_INVOKABLE void removeAll() { ++writes; ++removeAllCalls; }
 signals:
     void changed();
 };
@@ -268,6 +276,15 @@ class LinuxSettingsTests : public QObject {
     }
     QQuickItem* item(const char* name) {
         return findItem(window->contentItem(), QString::fromLatin1(name));
+    }
+    void collectItems(QQuickItem* parent, const QString& name, QList<QQuickItem*>& found) {
+        if (parent->objectName() == name) found.append(parent);
+        for (auto* child : parent->childItems()) collectItems(child, name, found);
+    }
+    QList<QQuickItem*> items(const char* name) {
+        QList<QQuickItem*> found;
+        collectItems(window->contentItem(), QString::fromLatin1(name), found);
+        return found;
     }
     void click(const char* name) {
         auto* target = item(name);
@@ -1152,36 +1169,113 @@ private slots:
         window->setProperty("backupFiles", QVariant::fromValue<QObject*>(nullptr));
     }
     void applicationMemoryActions() {
-        ApplicationMemoryDouble controller;
+        ApplicationMemoryDouble controller; InputMethodsDouble methods;
         window->setProperty("applicationMemoryController", QVariant::fromValue(&controller));
+        window->setProperty("inputMethodController", QVariant::fromValue(&methods));
         window->setProperty("pageIndex", 3);
-        QTRY_VERIFY(item("memoryCurrentApplication")->property("text").toString().contains("google-chrome.desktop"));
-        QVERIFY(item("memoryIdentityStatus")->property("text").toString().contains("Đã nhận phản hồi"));
+        QTRY_VERIFY(item("memoryCurrentApplication")->property("text").toString().contains("Google Chrome"));
+        QVERIFY(item("memoryIdentityStatus")->property("text").toString().contains("đã kết nối"));
         QCOMPARE(controller.writes, 0);
-        reveal(item("editRememberedApplication")); click("editRememberedApplication");
-        QTRY_VERIFY(item("rememberedMethodPicker")->isVisible());
-        auto* picker = item("rememberedMethodPicker");
+        QCOMPARE(items("rememberedMethodPicker").size(), 2);
+        QCOMPARE(items("rememberedApplicationId").first()->property("text").toString(), QString("old-tool"));
+        QVERIFY(items("rememberedApplicationName").first()->property("text").toString().contains("không còn cài đặt"));
+        QVERIFY(!items("rememberedApplicationName").last()->property("text").toString().contains("⚠"));
+        QCOMPARE(item("memoryCount")->property("text").toString(), QString("2/128"));
+        auto* remember = item("rememberFocusedApplication");
+        QCOMPARE(remember->property("text").toString(), QString::fromUtf8("Nhớ ứng dụng này"));
+        QVERIFY(remember->width() + 0.5 >= remember->implicitWidth());
+        QVERIFY(remember->width() + 0.5 >= remember->property("implicitContentWidth").toDouble()
+            + remember->property("leftPadding").toDouble() + remember->property("rightPadding").toDouble());
+        // Search is case- and diacritic-insensitive and also matches the raw identifier.
+        auto* search = item("memorySearch"); reveal(search);
+        search->setProperty("text", QStringLiteral("DO CU"));
+        QTRY_COMPARE(items("rememberedMethodPicker").size(), 1);
+        QCOMPARE(items("rememberedApplicationId").first()->property("text").toString(), QString("old-tool"));
+        search->setProperty("text", QStringLiteral("google-chr"));
+        QTRY_COMPARE(items("rememberedMethodPicker").size(), 1);
+        QCOMPARE(items("rememberedApplicationId").first()->property("text").toString(), QString("google-chrome"));
+        search->setProperty("text", QStringLiteral("không có"));
+        QTRY_COMPARE(items("rememberedMethodPicker").size(), 0);
+        search->setProperty("text", QString());
+        QTRY_COMPARE(items("rememberedMethodPicker").size(), 2);
+        // Method filter: index 1 = English (US).
+        auto* filter = item("memoryMethodFilter"); filter->setProperty("currentIndex", 1);
+        QTRY_COMPARE(items("rememberedMethodPicker").size(), 1);
+        QCOMPARE(item("memoryCount")->property("text").toString(), QString("1 trong 2/128"));
+        filter->setProperty("currentIndex", 0);
+        QTRY_COMPARE(items("rememberedMethodPicker").size(), 2);
+        QCOMPARE(controller.writes, 0);
+        // Inline change on the Chrome row (second); the picker snaps back until confirmed.
+        auto* picker = items("rememberedMethodPicker").last();
         reveal(picker); picker->forceActiveFocus(); QTest::keyClick(window, Qt::Key_End);
-        QCOMPARE(controller.writes, 0);
-        const auto explicitReads = controller.reloads;
-        QTRY_VERIFY_WITH_TIMEOUT(controller.refreshes > 0, 3500);
-        QCOMPARE(controller.reloads, explicitReads); // Timer uses the silent path.
-        QCOMPARE(picker->property("currentIndex").toInt(), 4); // Keep the draft selection.
-        reveal(item("saveRememberedApplication")); click("saveRememberedApplication");
-        QCOMPARE(controller.writes, 1);
+        QTRY_COMPARE(controller.writes, 1);
         QCOMPARE(controller.updatedApplication, QString("gnome:google-chrome.desktop"));
         QCOMPARE(controller.updatedExpected, QString("openkey-telex"));
         QCOMPARE(controller.updatedMethod, QString("openkey-simple-telex2"));
-        reveal(item("deleteRememberedApplication")); click("deleteRememberedApplication");
-        QCOMPARE(controller.writes, 2); QCOMPARE(controller.removedApplication, controller.current);
+        QCOMPARE(picker->property("currentIndex").toInt(), 1);
+        const auto explicitReads = controller.reloads;
+        QTRY_VERIFY_WITH_TIMEOUT(controller.refreshes > 0, 3500);
+        QCOMPARE(controller.reloads, explicitReads); // Timer uses the silent path.
+        // Confirmation reports success and resumes polling with one explicit read.
+        controller.result = "confirmed"; emit controller.changed();
+        QTRY_COMPARE(controller.reloads, explicitReads + 1);
+        QVERIFY(item("applicationMemoryNotice")->isVisible());
+        QVERIFY(!item("undoRemoveApplication")->isVisible());
+        controller.result = "loaded"; emit controller.changed();
+        // Trash button removes without a dialog; Hoàn tác restores the previous method.
+        reveal(items("deleteRememberedApplication").first()); click("deleteRememberedApplication");
+        QCOMPARE(controller.writes, 2); QCOMPARE(controller.removedApplication, QString("gnome:old-tool.desktop"));
+        QVERIFY(!item("undoRemoveApplication")->isVisible()); // Only after the write is confirmed.
+        controller.result = "confirmed"; emit controller.changed();
+        QTRY_VERIFY(item("undoRemoveApplication")->isVisible());
+        QVERIFY(item("applicationMemoryNotice")->property("visible").toBool());
+        click("undoRemoveApplication");
+        QCOMPARE(controller.writes, 3);
+        QCOMPARE(controller.rememberedApplication, QString("gnome:old-tool.desktop"));
+        QCOMPARE(controller.rememberedMethod, QString("keyboard-us"));
+        controller.result = "loaded"; emit controller.changed();
+        // Bulk actions: missing entries need no dialog; Xóa tất cả… asks first.
+        reveal(item("removeMissingApplications")); click("removeMissingApplications");
+        QCOMPARE(controller.removeMissingCalls, 1);
+        controller.result = "loaded"; emit controller.changed();
+        click("removeAllApplications");
+        QTRY_VERIFY(window->findChild<QObject*>("clearApplicationMemoryDialog")->property("visible").toBool());
+        QCOMPARE(controller.removeAllCalls, 0);
+        QMetaObject::invokeMethod(window->findChild<QObject*>("clearApplicationMemoryDialog"), "reject");
+        QCOMPARE(controller.removeAllCalls, 0);
+        click("removeAllApplications");
+        QTRY_VERIFY(window->findChild<QObject*>("clearApplicationMemoryDialog")->property("visible").toBool());
+        QMetaObject::invokeMethod(window->findChild<QObject*>("clearApplicationMemoryDialog"), "accept");
+        QCOMPARE(controller.removeAllCalls, 1);
+        controller.result = "loaded"; emit controller.changed();
+        // Nhớ ứng dụng này: current focused app gets the current method.
+        QVERIFY(!item("rememberFocusedApplication")->isEnabled()); // Chrome already uses Telex.
+        methods.current = "openkey-vni"; emit methods.changed();
+        QTRY_VERIFY(item("rememberFocusedApplication")->isEnabled());
+        reveal(item("rememberFocusedApplication")); click("rememberFocusedApplication");
+        QCOMPARE(controller.rememberedApplication, QString("gnome:google-chrome.desktop"));
+        QCOMPARE(controller.rememberedMethod, QString("openkey-vni"));
+        controller.result = "loaded";
+        controller.current = "gnome:org.openkey.Settings.desktop"; emit controller.changed();
+        QTRY_VERIFY(!item("rememberFocusedApplication")->isEnabled()); // Never for OpenKey Settings itself.
+        controller.current.clear(); emit controller.changed();
+        QVERIFY(!item("rememberFocusedApplication")->isEnabled());
+        controller.current = "gnome:google-chrome.desktop"; emit controller.changed();
+        QTRY_VERIFY(item("rememberFocusedApplication")->isEnabled());
         controller.busy = true; emit controller.changed();
-        QTRY_VERIFY(!item("saveRememberedApplication")->isEnabled());
-        QVERIFY(!item("deleteRememberedApplication")->isEnabled());
-        controller.busy = false; controller.result = "conflict"; emit controller.changed();
-        QTRY_VERIFY(item("applicationMemoryFeedback")->property("text").toString().contains("Danh sách đã thay đổi"));
+        QTRY_VERIFY(!items("rememberedMethodPicker").first()->isEnabled());
+        QVERIFY(!items("deleteRememberedApplication").first()->isEnabled());
+        QVERIFY(!item("rememberFocusedApplication")->isEnabled());
+        controller.busy = false; controller.result = "loaded"; emit controller.changed();
+        QTRY_VERIFY(items("deleteRememberedApplication").first()->isEnabled());
+        click("deleteRememberedApplication");
+        controller.result = "conflict"; emit controller.changed();
+        QTRY_VERIFY(item("applicationMemoryNotice")->isVisible());
+        QVERIFY(item("applicationMemoryNotice")->findChildren<QQuickItem*>().size() > 0);
         controller.ready = false; emit controller.changed();
-        QTRY_VERIFY(!item("saveRememberedApplication")->isEnabled());
+        QTRY_VERIFY(!items("deleteRememberedApplication").size());
         window->setProperty("applicationMemoryController", QVariant::fromValue<QObject*>(nullptr));
+        window->setProperty("inputMethodController", QVariant::fromValue<QObject*>(nullptr));
         QTRY_VERIFY(!item("reloadApplicationMemory")->isEnabled());
     }
     void applicationRulesActions() {

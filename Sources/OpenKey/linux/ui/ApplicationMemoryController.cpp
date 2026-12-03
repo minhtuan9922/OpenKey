@@ -1,11 +1,14 @@
 #include "ApplicationMemoryController.h"
 #include "ApplicationMemoryBackup.h"
+#include "DesktopApplications.h"
 #include "../ApplicationMemory.h"
 #include <QDBusArgument>
 #include <QDBusPendingCallWatcher>
 #include <QDBusServiceWatcher>
 #include <QDBusVariant>
+#include <QLocale>
 #include <QSet>
+#include <algorithm>
 
 namespace {
 const QString service = QStringLiteral("org.fcitx.Fcitx5");
@@ -98,13 +101,29 @@ bool ApplicationMemoryController::accept(const QDBusMessage& reply) {
     if (tableChanged) emit entriesChanged();
     return true;
 }
+// Rows are sorted by display name (case/diacritic-insensitive). "missing" is set
+// only for desktop-file IDs whose .desktop file is gone; other IDs are unverifiable.
 QVariantList ApplicationMemoryController::entries() const {
     openkey::MacroTable::Entries table;
     openkey::MacroTable::parse(encoded_.toStdString(), table, 128);
-    QVariantList rows;
-    for (const auto& [app, method] : table)
-        rows.append(QVariantMap{{"application", QString::fromStdString(app)}, {"method", QString::fromStdString(method)}});
-    return rows;
+    const auto dirs = DesktopApplications::dataDirectories();
+    const auto locale = QLocale().name();
+    struct Row { QString sortKey; QVariantMap map; };
+    QList<Row> rows;
+    for (const auto& [app, method] : table) {
+        const auto application = QString::fromStdString(app);
+        const auto info = DesktopApplications::lookup(application, dirs, locale);
+        const auto identifier = DesktopApplications::displayId(application);
+        const auto name = info.name.isEmpty() ? identifier : info.name;
+        rows.append({DesktopApplications::foldedKey(name) + QChar(0) + application, QVariantMap{
+            {"application", application}, {"method", QString::fromStdString(method)},
+            {"name", name}, {"identifier", identifier}, {"icon", info.icon},
+            {"missing", DesktopApplications::isDesktopId(application) && !info.found}}});
+    }
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.sortKey < b.sortKey; });
+    QVariantList result;
+    for (const auto& row : rows) result.append(row.map);
+    return result;
 }
 void ApplicationMemoryController::reload() {
     if (busy_) return;
@@ -118,6 +137,7 @@ void ApplicationMemoryController::reload() {
         read([this](const QDBusMessage& config) {
             if (!accept(config)) { finish("unsupported"); return; }
             finish("loaded", true);
+            emit entriesChanged(); // Re-evaluate installed state of .desktop files too.
         });
     }, true);
 }
@@ -146,6 +166,45 @@ void ApplicationMemoryController::update(const QString& app, const QString& expe
     edit(app, expected, method);
 }
 void ApplicationMemoryController::remove(const QString& app, const QString& expected) { edit(app, expected, {}); }
+// Adds or replaces one entry without a prior value (used to remember the focused
+// application and to undo a removal). Goes through the same compare-and-set write.
+void ApplicationMemoryController::remember(const QString& app, const QString& method) {
+    if (busy_) return;
+    if (!openkey::ApplicationMemory::supported(method.toStdString())) { finish("invalid", ready_); return; }
+    if (!ready_ || owner_.isEmpty()) { finish("unavailable"); return; }
+    openkey::ApplicationMemory memory;
+    if (!memory.load(encoded_.toStdString()) || !openkey::ApplicationRules::identifiable(app.toStdString())) {
+        finish("invalid", true); return;
+    }
+    const auto baseline = encoded_;
+    if (!memory.remember(app.toStdString(), method.toStdString())) {
+        // Unchanged (already stored) or the table is full.
+        finish(memory.lookup(app.toStdString()) == method.toStdString() ? "confirmed" : "full", true); return;
+    }
+    writeTarget(baseline, QString::fromStdString(memory.encode()));
+}
+// Bulk removal is one compare-and-set write, so it cannot half-apply.
+void ApplicationMemoryController::removeMissing() { removeEntries(true); }
+void ApplicationMemoryController::removeAll() { removeEntries(false); }
+void ApplicationMemoryController::removeEntries(bool missingOnly) {
+    if (busy_) return;
+    if (!ready_ || owner_.isEmpty()) { finish("unavailable"); return; }
+    openkey::ApplicationMemory memory;
+    openkey::MacroTable::Entries table;
+    if (!memory.load(encoded_.toStdString()) || !openkey::MacroTable::parse(encoded_.toStdString(), table, 128)) {
+        finish("invalid", true); return;
+    }
+    const auto dirs = DesktopApplications::dataDirectories();
+    const auto locale = QLocale().name();
+    for (const auto& entry : table) {
+        const auto application = QString::fromStdString(entry.first);
+        if (missingOnly && (!DesktopApplications::isDesktopId(application) ||
+                DesktopApplications::lookup(application, dirs, locale).found)) continue;
+        memory.remember(entry.first, {});
+    }
+    const auto baseline = encoded_;
+    writeTarget(baseline, QString::fromStdString(memory.encode()));
+}
 void ApplicationMemoryController::edit(const QString& app, const QString& expected, const QString& method) {
     if (busy_) return;
     if (!ready_ || owner_.isEmpty()) { finish("unavailable"); return; }

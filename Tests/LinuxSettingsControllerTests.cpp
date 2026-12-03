@@ -12,6 +12,9 @@
 #include <QDBusError>
 #include <QDBusMessage>
 #include <QDBusMetaType>
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QDBusVariant>
 #include <QDBusVirtualObject>
 #include <QProcess>
@@ -443,6 +446,60 @@ private slots:
         QVERIFY(controller.inspectBackup(ApplicationMemoryBackup::encode(""), "replace").value("ok").toBool());
         QVERIFY(server_->unregisterService(service)); QTRY_VERIFY(!controller.ready()); QVERIFY(!controller.backupPreviewReady());
         QCOMPARE(controller.backupJson(), QString()); QCOMPARE(mock_->writes, 0);
+    }
+    void applicationMemoryDisplayAndBulk() {
+        QTemporaryDir data; QVERIFY(data.isValid());
+        QVERIFY(QDir().mkpath(data.filePath("applications")));
+        QFile desktop(data.filePath("applications/org.test.Zed.desktop"));
+        QVERIFY(desktop.open(QIODevice::WriteOnly)); desktop.write("[Desktop Entry]\nName=Zed\nIcon=zed-icon\n"); desktop.close();
+        const auto previousDirs = qgetenv("XDG_DATA_DIRS");
+        qputenv("XDG_DATA_DIRS", data.path().toUtf8());
+        mock_->memoryMode = true;
+        openkey::ApplicationMemory memory;
+        memory.remember("gnome:org.test.Zed.desktop", "openkey-vni");
+        memory.remember("gnome:org.test.gone.desktop", "keyboard-us");
+        memory.remember("test-code", "openkey-telex");
+        mock_->memoryEntries = QString::fromStdString(memory.encode());
+        ApplicationMemoryController controller(*client_);
+        controller.reload(); QTRY_COMPARE(controller.result(), QString("loaded"));
+        auto rows = controller.entries();
+        QCOMPARE(rows.size(), 3);
+        // Sorted by display name; a missing .desktop falls back to the bare identifier.
+        QCOMPARE(rows[0].toMap().value("name").toString(), QString("org.test.gone"));
+        QVERIFY(rows[0].toMap().value("missing").toBool());
+        QCOMPARE(rows[1].toMap().value("name").toString(), QString("test-code"));
+        QVERIFY(!rows[1].toMap().value("missing").toBool()); // Not a desktop ID: unverifiable, never "missing".
+        QCOMPARE(rows[2].toMap().value("name").toString(), QString("Zed"));
+        QCOMPARE(rows[2].toMap().value("identifier").toString(), QString("org.test.Zed"));
+        QCOMPARE(rows[2].toMap().value("icon").toString(), QString("zed-icon"));
+        QCOMPARE(rows[2].toMap().value("application").toString(), QString("gnome:org.test.Zed.desktop"));
+        QVERIFY(!rows[2].toMap().value("missing").toBool());
+        // remember() adds a new entry and replaces an existing one through the guarded write.
+        controller.remember("gnome:org.test.new.desktop", "openkey-vni");
+        QTRY_COMPARE(controller.result(), QString("confirmed")); QCOMPARE(controller.entries().size(), 4);
+        controller.remember("test-code", "openkey-simple-telex1");
+        QTRY_COMPARE(controller.result(), QString("confirmed"));
+        QVERIFY(memory.load(mock_->memoryEntries.toStdString()));
+        QCOMPARE(memory.lookup("test-code"), std::string("openkey-simple-telex1"));
+        const auto writes = mock_->writes;
+        controller.remember("test-code", "third-party"); QCOMPARE(controller.result(), QString("invalid"));
+        controller.remember("test-code", "openkey-simple-telex1"); QCOMPARE(controller.result(), QString("confirmed"));
+        QCOMPARE(mock_->writes, writes); // Unchanged value: nothing sent.
+        controller.removeMissing();
+        QTRY_COMPARE(controller.result(), QString("confirmed"));
+        QVERIFY(memory.load(mock_->memoryEntries.toStdString()));
+        QCOMPARE(controller.entries().size(), 2);
+        QCOMPARE(memory.lookup("gnome:org.test.Zed.desktop"), std::string("openkey-vni"));
+        QCOMPARE(memory.lookup("test-code"), std::string("openkey-simple-telex1"));
+        controller.removeAll();
+        QTRY_COMPARE(controller.result(), QString("confirmed")); QCOMPARE(controller.entries().size(), 0);
+        for (int i = 0; i < 128; ++i) memory.remember("app-" + std::to_string(i), "keyboard-us");
+        mock_->memoryEntries = QString::fromStdString(memory.encode());
+        controller.reload(); QTRY_COMPARE(controller.result(), QString("loaded")); QCOMPARE(controller.entries().size(), 128);
+        const auto fullWrites = mock_->writes;
+        controller.remember("extra-app", "keyboard-us"); QCOMPARE(controller.result(), QString("full"));
+        QCOMPARE(mock_->writes, fullWrites);
+        qputenv("XDG_DATA_DIRS", previousDirs);
     }
     void applicationMemoryManagement() {
         mock_->memoryMode = true;
