@@ -20,6 +20,25 @@ inline bool codeTerminalApplication(std::string id) {
         id == "com.vscodium.codium" || id == "cursor";
 }
 
+// VTE terminals (Ptyxis, GNOME Terminal, Console, Tilix, ...). VTE writes an
+// IM commit straight to the PTY and implements no surrounding text, so its
+// terminal widget never advertises SurroundingText (Ptyxis 50.1 / VTE 0.84
+// GTK4 on GNOME 50: capabilities 18 = Preedit|FormattedPreedit). Identity is
+// only half the proof: the caller also requires that missing capability, which
+// keeps the application's own text fields (search, preferences) on NativeDirect.
+inline bool vteTerminalApplication(std::string id) {
+    const auto slash = id.find_last_of('/');
+    if (slash != std::string::npos) id.erase(0, slash + 1);
+    std::transform(id.begin(), id.end(), id.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (id.ends_with(".desktop")) id.resize(id.size() - 8);
+    for (const char* known : {"org.gnome.ptyxis", "org.gnome.ptyxis.devel", "ptyxis", "org.gnome.terminal",
+                              "gnome-terminal", "gnome-terminal-server", "org.gnome.console", "kgx",
+                              "com.gexperts.tilix", "tilix", "xfce4-terminal", "org.xfce.terminal",
+                              "mate-terminal", "terminator", "guake", "lxterminal"})
+        if (id == known) return true;
+    return false;
+}
+
 // Recognizes the xterm.js helper textarea from its surrounding-text reports.
 //
 // Observed with VS Code 1.148 / xterm.js 6.1 on GNOME Wayland (screen reader

@@ -87,7 +87,7 @@ const char* styleName(InputStyle style) {
 FCITX_CONFIGURATION(InputConfig,
     fcitx::Option<InputType> inputType{this, "InputType", "Kiểu gõ / Typing method", InputType::Telex};
     fcitx::Option<InputStyle> style{this, "InputStyle", "Chế độ gõ / Input style", InputStyle::Preedit};
-    fcitx::Option<bool> terminalDeleteFix{this, "TerminalDeleteFix", "Gõ dấu trong terminal VS Code/Cursor bằng DEL (thử nghiệm)", false};
+    fcitx::Option<bool> terminalDeleteFix{this, "TerminalDeleteFix", "Gõ dấu trong terminal (VS Code/Cursor, Ptyxis/GNOME Terminal) bằng DEL (thử nghiệm)", false};
     fcitx::Option<bool> diagnostics{this, "DirectDiagnostics", "Direct diagnostics (no text content)", false};
     fcitx::Option<bool> rememberApplication{this, "RememberInputMethodPerApplication", "Ghi nhớ bộ gõ theo ứng dụng", false};
     fcitx::Option<bool> gnomeIdentity{this, "UseGnomeApplicationIdentity", "Nhận diện ứng dụng qua extension GNOME", false};
@@ -1426,6 +1426,20 @@ private:
     bool terminalCandidate(fcitx::InputContext* ic) const {
         return *config_.terminalDeleteFix && probeCandidate(ic);
     }
+    // A VTE terminal widget (Ptyxis, GNOME Terminal, ...; see
+    // vteTerminalApplication): the identity of the focused application AND no
+    // SurroundingText capability. It needs no TerminalProbe: VTE has no mirror
+    // textarea, every key and commit goes to the PTY. Without the option it
+    // stays raw, as before (no surrounding text: nothing can be edited).
+    bool vteTerminal(fcitx::InputContext* ic) const {
+        if (styleFor(ic) != InputStyle::NativeDirect ||
+            (ic->capabilityFlags() & fcitx::CapabilityFlags{fcitx::CapabilityFlag::Url,
+                fcitx::CapabilityFlag::Email, fcitx::CapabilityFlag::PasswordOrSensitive,
+                fcitx::CapabilityFlag::Disable, fcitx::CapabilityFlag::SurroundingText})) return false;
+        if (openkey::vteTerminalApplication(ic->program())) return true;
+        return *config_.gnomeIdentity && gnomeContext(ic) && memoryFocus_ == ic && bridgeFocus_ &&
+            openkey::vteTerminalApplication(bridgeFocus_->app);
+    }
     bool probeCandidate(fcitx::InputContext* ic) const {
         if (styleFor(ic) != InputStyle::NativeDirect ||
             (ic->capabilityFlags() & fcitx::CapabilityFlags{fcitx::CapabilityFlag::Url,
@@ -1482,8 +1496,97 @@ private:
         state.terminalWord = openkey::utf8(raw);
         state.composition = std::move(word);
     }
+    // VTE terminal (OPK-5). Every IM commit is written to the PTY at once (no
+    // keydown/keypress dedupe as in xterm.js, so no rollover handling), and DEL
+    // erases one UTF-8 character. Ordering is the hazard: GNOME forwards a key
+    // the IM did not take through Clutter's event queue (next frame), while a
+    // commit goes out right away, so a commit for the NEXT key can overtake it
+    // (ptyxis trace 2026-12-03: raw Space, then commit "v" -> "tiếngv iệt").
+    // Hence every key VTE would turn into the same bytes is committed too:
+    // printable ASCII, Enter (CR), Tab, and Backspace inside our own word.
+    // Navigation, keypad, function keys and shortcuts stay native.
+    bool vteTerminalKey(fcitx::InputContext* ic, fcitx::KeyEvent& event) {
+        auto& state = *ic->propertyFor(&factory_);
+        if (!*config_.terminalDeleteFix) {
+            // Option off: raw keys, as before (nothing can be edited here).
+            state.composition.clear();
+            clearDirect(state);
+            return true;
+        }
+        if (state.terminalWord.empty() && !state.placed.empty()) {
+            // The word began natively before the identity arrived (focus
+            // race): it stays raw to its boundary. Never adopt a native prefix.
+            return false;
+        }
+        if (event.isRelease() || event.key().isModifier()) return true;
+        const auto key = event.key();
+        const auto sym = key.sym();
+        const auto symbol = fcitx::Key::keySymToUnicode(sym);
+        const bool keypad = sym >= FcitxKey_KP_Space && sym <= FcitxKey_KP_9;
+        const bool plain = !shortcutKey(key) && !keypad;
+        const auto shell = openkey::codepoints(state.terminalWord);
+        const auto send = [&](const std::u32string& payload) {
+            state.emitting = true;
+            if (!payload.empty()) ic->commitString(openkey::utf8(payload));
+            state.emitting = false;
+            event.filterAndAccept();
+            return true;
+        };
+        const auto endWord = [&]() {
+            state.composition.clear();
+            clearDirect(state);
+        };
+        if (plain && letterOrDigit(symbol)) {
+            if (shell.empty()) endWord(); // never adopt a native prefix
+            auto candidate = state.composition;
+            if (shell.size() < kTerminalShellLimit && candidate.append(static_cast<char>(symbol))) {
+                const auto after = openkey::codepoints(candidate.text());
+                std::size_t same = 0;
+                while (same < shell.size() && same < after.size() && shell[same] == after[same]) ++same;
+                state.composition = std::move(candidate);
+                state.terminalWord = openkey::utf8(after);
+                state.plainCommit = !after.empty();
+                return send(std::u32string(shell.size() - same, U'\x7f') + after.substr(same));
+            }
+            endWord();
+            return send(std::u32string(1, static_cast<char32_t>(symbol)));
+        }
+        if (plain && sym == FcitxKey_BackSpace && !(key.states() & fcitx::KeyState::SimpleMask)) {
+            if (shell.empty()) {
+                endWord();
+                return true; // not ours: the native key (the user's erase binding)
+            }
+            auto candidate = state.composition;
+            if (!candidate.backspace()) {
+                endWord();
+                return true;
+            }
+            const auto after = openkey::codepoints(candidate.text());
+            std::size_t same = 0;
+            while (same < shell.size() && same < after.size() && shell[same] == after[same]) ++same;
+            const auto payload = std::u32string(shell.size() - same, U'\x7f') + after.substr(same);
+            if (after.empty()) endWord();
+            else {
+                state.composition = std::move(candidate);
+                state.terminalWord = openkey::utf8(after);
+            }
+            return send(payload);
+        }
+        endWord();
+        if (plain && symbol >= 0x20 && symbol < 0x7f) return send(std::u32string(1, static_cast<char32_t>(symbol)));
+        if (plain && !(key.states() & fcitx::KeyState::SimpleMask)) {
+            if (sym == FcitxKey_Return) return send(U"\r");
+            if (sym == FcitxKey_Tab) return send(U"\t");
+        }
+        return true; // native
+    }
+
     bool terminalDeleteKey(fcitx::InputContext* ic, fcitx::KeyEvent& event, bool repeat) {
         auto& state = *ic->propertyFor(&factory_);
+        // OPK-5: Ubuntu's terminal (Ptyxis/VTE) has no surrounding text, so
+        // NativeDirect could only pass every key raw. Its PTY takes DEL like
+        // the xterm.js one: same commit-only repair.
+        if (!state.terminalProbe.terminal() && vteTerminal(ic)) return vteTerminalKey(ic, event);
         if (!state.terminalProbe.terminal()) return false;
         if (!terminalCandidate(ic)) {
             // Option off (default) or identity lost mid-session: still a terminal
@@ -1520,6 +1623,9 @@ private:
             diagnose(ic, "terminal:raw-word", cause);
             state.composition.clear();
             clearDirect(state);
+            // The rest of this word stays raw: a fresh composition from its
+            // middle could rewrite letters the shell already holds raw.
+            state.nativeRawWord = true;
             return true;
         };
         if (shortcutKey(key) || (!textKey && !backspace)) {
@@ -1559,8 +1665,13 @@ private:
         }
         if (shell.empty()) {
             // Never adopt a native prefix. We may erase only our own commits.
+            const bool rawWord = state.nativeRawWord;
             state.composition.clear();
             clearDirect(state);
+            if (rawWord) {
+                state.nativeRawWord = true;
+                return true;
+            }
             if (backspace) return true;
         }
         auto candidate = state.composition;

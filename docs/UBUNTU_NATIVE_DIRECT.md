@@ -568,3 +568,46 @@ Xóa `"editor.editContext": false` nếu có (Cursor bỏ qua dòng này), rồi
 Kiểm chứng (Cursor profile tạm, Simple Telex 1, alpha.10): editor
 `đang gõ tiếng việt nhanh quá`; terminal (`cat`) `đây là tiếng việt`. Từ đầu tiên
 ngay sau khi chuyển focus vào terminal vẫn giữ thô, như thiết kế alpha.9.
+
+## Beta.2~alpha.15 — terminal mặc định của Ubuntu (Ptyxis/VTE)
+
+Addon 0.2.59. Triệu chứng (alpha.14): trong terminal mặc định của Ubuntu
+(Ptyxis 50.1, VTE 0.84 GTK4) không gõ được tiếng Việt: `ddoocj lapwja` ra nguyên
+`ddoocj lapwja`. Bộ nhớ theo ứng dụng không phải nguyên nhân
+(`org.gnome.Ptyxis.desktop` vẫn là Simple Telex).
+
+Nguyên nhân: VTE không cài surrounding text. Log:
+`capabilities=18 … cause=awaiting-surrounding-capability`, nên NativeDirect để
+mọi phím đi thô. `TerminalDeleteFix` trước đây chỉ áp dụng cho VS Code/Cursor.
+
+Alpha.15 (cần `TerminalDeleteFix=True`, như terminal VS Code/Cursor):
+
+- Terminal VTE được nhận diện khi **cả hai** điều kiện đúng:
+  - Định danh là terminal VTE: program, hoặc định danh GNOME bridge
+    `org.gnome.Ptyxis.desktop`. Danh sách còn có GNOME Terminal, Console (kgx),
+    Tilix, xfce4-terminal, mate-terminal, Terminator, Guake và LXTerminal.
+  - Ô đang focus không có capability SurroundingText.
+
+  Ô tìm kiếm và ô cài đặt của Ptyxis có surrounding text nên vẫn dùng NativeDirect.
+- Không cần TerminalProbe, vì VTE không có textarea phản chiếu. Từ đầu tiên của
+  dòng đầu tiên cũng có dấu.
+- Mỗi phím chữ chỉ một commit (N×DEL + đuôi mới). Không dùng preedit,
+  deleteSurroundingText hay phím giả. VTE ghi mọi commit xuống PTY và không bỏ
+  commit khi phím khác đang giữ, nên không cần xử lý rollover như xterm.js.
+- Thứ tự phím: GNOME chuyển phím mà IM không nhận qua hàng đợi sự kiện của
+  Clutter (frame sau), còn commit đi ngay. Vì vậy commit của phím sau có thể tới
+  trước phím đó. Đo được một lần: Space thô rồi commit `v` thành `tiếngv iệt`.
+  - Các phím mà VTE vẫn đổi ra đúng byte đó đều được commit:
+    - ASCII in được (Space, dấu câu).
+    - Enter (`\r`) và Tab (`\t`).
+    - Backspace trong từ của OpenKey (`\x7f`).
+  - Phím điều hướng, keypad, F-key, phím tắt và Backspace ngoài từ đi native.
+- Các trường hợp vẫn gõ thô:
+  - Từ đã bắt đầu trước khi định danh tới.
+  - Terminal VS Code: từ bị bỏ sửa vì auto-repeat. Phần còn lại của từ giữ thô
+    cho tới ranh giới, không mở composition mới giữa từ.
+- Tùy chọn tắt: phím đi thô như trước.
+
+Giới hạn tty như alpha.7: canonical, `IUTF8`, `VERASE=^?`. Readline của bash
+xóa một ký tự cho mỗi DEL. Ô mật khẩu trong terminal (sudo) không có cờ password,
+nên hãy chuyển sang tiếng Anh trước khi gõ mật khẩu.

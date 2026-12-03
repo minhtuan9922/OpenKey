@@ -799,6 +799,110 @@ int main(int argc, char** args) {
         press(*addon, telex, *repeated, j, true);
         require(repeated->droppedMulti == 0, "Auto-repeat never emits a dropped commit");
     }
+    {
+        // OPK-5: Ubuntu's default terminal, Ptyxis 50.1 / VTE 0.84 GTK4 on GNOME
+        // 50 (2026-12-03): capabilities 18 (Preedit|FormattedPreedit), never any
+        // surrounding text. Keys and IM commits go to the PTY, where DEL erases
+        // one UTF-8 character (canonical IUTF8 / readline). alpha.14 passed every
+        // key raw (awaiting-surrounding-capability): ddoocj lapwja stayed ASCII.
+        const auto vteFixture = [&](const char* program) {
+            auto terminal = std::make_unique<Editor>(instance.inputContextManager(), program);
+            terminal->frontendName = "ibus";
+            terminal->xterm = true;           // PTY model: commits verbatim, DEL erases one character
+            terminal->holdSurrounding = true; // VTE implements no surrounding text
+            terminal->setCapabilityFlags(fcitx::CapabilityFlags{fcitx::CapabilityFlag::Preedit,
+                                                                fcitx::CapabilityFlag::FormattedPreedit});
+            activate(*addon, telex, *terminal);
+            return terminal;
+        };
+        const auto vteCase = [&](const char* program, const std::string& keys, const std::string& expected) {
+            auto terminal = vteFixture(program);
+            typeKeys(*terminal, keys);
+            if (terminal->text() != expected)
+                throw std::runtime_error(std::string("VTE terminal ") + program + ": " + keys + " -> [" + terminal->text() + "]");
+            require(terminal->deletions == 0 && terminal->synthesized == 0 && terminal->nonemptyPreedits == 0,
+                "VTE terminal: commits only, never delete-surrounding, forwarded keys or preedit");
+        };
+        for (const auto* program : {"ptyxis", "org.gnome.Ptyxis", "org.gnome.Ptyxis.desktop", "/usr/bin/ptyxis",
+                                    "gnome-terminal-server", "org.gnome.Terminal.desktop", "kgx", "org.gnome.Console"}) {
+            vteCase(program, "ddoocj lapwja", "độc lập");
+            vteCase(program, "tieengs vieetj", "tiếng việt");
+            vteCase(program, "nguwowif", "người");
+        }
+        vteCase("ptyxis", "Ddoocj lapwja", "Độc lập");
+        vteCase("ptyxis", "ls ddaay laf tieengs vieetj", "ls đây là tiếng việt");
+        vteCase("ptyxis", "echo ddoocj", "echo độc");
+        {
+            auto terminal = vteFixture("ptyxis");
+            typeKeys(*terminal, "tieengs");
+            require(tap(*terminal, fcitx::Key(FcitxKey_BackSpace)), "VTE Backspace inside our word is a DEL commit");
+            require(terminal->text() == "tiến", "VTE terminal Backspace erases one character");
+            typeKeys(*terminal, "g");
+            // Enter/Tab/Space are committed as the bytes VTE would send (CR, TAB,
+            // SP): a key GNOME forwards natively can arrive after the next commit.
+            require(tap(*terminal, fcitx::Key(FcitxKey_Return)), "VTE Enter is committed as CR");
+            typeKeys(*terminal, "nguwowif");
+            require(tap(*terminal, fcitx::Key(FcitxKey_Tab)), "VTE Tab is committed");
+            require(terminal->text() == "tiếng\rngười\t", "VTE terminal: Enter ends the word, next line types fresh");
+            require(!tap(*terminal, fcitx::Key(FcitxKey_Left)) && !tap(*terminal, fcitx::Key(FcitxKey_KP_1)) &&
+                    !tap(*terminal, fcitx::Key(FcitxKey_c, fcitx::KeyState::Ctrl)) &&
+                    !tap(*terminal, fcitx::Key(FcitxKey_Return, fcitx::KeyState::Shift)),
+                "VTE navigation, keypad, shortcuts and modified Enter stay native");
+            require(!tap(*terminal, fcitx::Key(FcitxKey_BackSpace)),
+                "VTE Backspace outside our word stays native (the user's erase binding)");
+        }
+        {
+            // Rollover: VTE writes every commit to the PTY; nothing is dropped
+            // while another key is held, so no raw/deferred repair is needed.
+            auto terminal = vteFixture("ptyxis");
+            const auto down = [&](char ch) { press(*addon, telex, *terminal, fcitx::Key(fcitx::Key::keySymFromUnicode(ch))); };
+            const auto up = [&](char ch) { press(*addon, telex, *terminal, fcitx::Key(fcitx::Key::keySymFromUnicode(ch)), true); };
+            for (const char ch : std::string("tieengs vieetj")) down(ch);
+            for (const char ch : std::string("tieengs vieetj")) up(ch);
+            if (terminal->text() != "tiếng việt") throw std::runtime_error("VTE rollover: [" + terminal->text() + "]");
+            require(terminal->forwarded == 0, "VTE rollover: every text key and Space committed in order");
+        }
+        {
+            terminalOption(false);
+            auto off = vteFixture("ptyxis");
+            typeKeys(*off, "ddoocj lapwja");
+            require(off->text() == "ddoocj lapwja" && off->terminalDels == 0 && off->commits == 0,
+                "VTE terminal without TerminalDeleteFix stays raw");
+            terminalOption(true);
+        }
+        for (const auto* program : {"gnome-shell", "org.gnome.Settings", "firefox", "ptyxis-agent", "not-ptyxis"}) {
+            auto other = vteFixture(program);
+            typeKeys(*other, "ddoocj lapwja");
+            require(other->terminalDels == 0 && other->text() == "ddoocj lapwja",
+                "A client without surrounding text that is not a VTE terminal stays raw");
+        }
+        {
+            // A Ptyxis text field (search, preferences) reports surrounding text:
+            // ordinary NativeDirect, no terminal DEL.
+            Editor field(instance.inputContextManager(), "ptyxis");
+            field.frontendName = "ibus";
+            activate(*addon, telex, field);
+            typeKeys(field, "tieengs vieetj");
+            require(field.text() == "tiếng việt" && field.text().find('\x7f') == std::string::npos,
+                "Ptyxis text field with surrounding text keeps NativeDirect");
+        }
+    }
+    {
+        // Auto-repeat gives an xterm word up; the rest of it stays raw instead
+        // of a fresh composition from its middle (oo must not become ô).
+        auto terminal = xtermFixture("code");
+        typeKeys(*terminal, "ls vie");
+        const fcitx::Key e(FcitxKey_e);
+        press(*addon, telex, *terminal, e);
+        terminal->xtermHeld = true;
+        press(*addon, telex, *terminal, e);
+        terminal->xtermHeld = false;
+        press(*addon, telex, *terminal, e, true);
+        typeKeys(*terminal, "oo");
+        if (terminal->text() != "ls viêeoo") throw std::runtime_error("Give-up word stays raw: [" + terminal->text() + "]");
+        typeKeys(*terminal, " ddoocj");
+        require(terminal->text() == "ls viêeoo độc", "The next word types normally after a raw word");
+    }
     for (const auto* program : {"gnome-shell", "google-chrome", "not-code", "cursor-other", "code-helper"}) {
         auto other = xtermFixture(program);
         typeKeys(*other, "ls goo");
