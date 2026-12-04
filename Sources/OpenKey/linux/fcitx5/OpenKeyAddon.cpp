@@ -369,8 +369,11 @@ struct State : fcitx::InputContextProperty {
     std::optional<ClearTrace> clearTrace;
     std::string terminalWord; // What the shell holds of the current word: our commits plus rollover raw keys.
     std::string terminalCarry; // Engine text of finished words whose repair waits (Space hit under rollover).
-    // Fires after the last key is released, once xterm has cleared _keyDownSeen.
-    // A multi-character commit on the release event itself is dropped.
+    // The syllable before the last Space, so Backspace can bỏ dấu / đổi dấu.
+    std::optional<openkey::Composition> terminalReopen;
+    char32_t terminalPending = 0; // newline or tab waiting until the repair commits
+    // One repair character at a time. A multi-character commit is dropped while
+    // a key is down; a one-character commit is not.
     std::unique_ptr<fcitx::EventSourceTime> terminalRepairTimer;
     // alpha.9: this focus session was recognized as an xterm.js terminal (sticky).
     openkey::TerminalProbe terminalProbe;
@@ -816,8 +819,8 @@ public:
             return;
         }
         if (styleFor(ic) == InputStyle::NativeDirect && terminalDeleteKey(ic, event, repeat)) {
-            // Key release has already left heldKeys. Repair only from the timer,
-            // after xterm's keyup, so Space is not the key that deletes the word.
+            // One character per tick, including while a key is still held.
+            // A multi-character commit on this event would be dropped.
             scheduleTerminalRepair(ic);
             return;
         }
@@ -1623,7 +1626,12 @@ private:
             return openkey::codepoints(state.terminalCarry) + openkey::codepoints(word.text());
         };
         const auto shell = openkey::codepoints(state.terminalWord);
-        const bool unrepaired = !shell.empty() && shell != wanted(state.composition);
+        // An in-progress repair can delete the last codepoint before the
+        // replacement is committed. The shell is empty, but the syllable is
+        // not finished: clearing it here swallowed ở and đ (the next key
+        // started a new word on top of the deleted letter).
+        const bool syllable = !state.composition.empty() || !state.terminalCarry.empty();
+        const bool unrepaired = shell != wanted(state.composition) && (!shell.empty() || syllable);
         const auto edit = [](const std::u32string& from, const std::u32string& to) {
             std::size_t same = 0;
             while (same < from.size() && same < to.size() && from[same] == to[same]) ++same;
@@ -1640,6 +1648,12 @@ private:
         };
         if (shortcutKey(key) || (!textKey && !backspace)) {
             const bool plainSpace = key.sym() == FcitxKey_space && !(key.states() & fcitx::KeyState::SimpleMask);
+            const bool plainEnter = (key.sym() == FcitxKey_Return || key.sym() == FcitxKey_KP_Enter) &&
+                !(key.states() & fcitx::KeyState::SimpleMask);
+            const bool plainTab = key.sym() == FcitxKey_Tab && !(key.states() & fcitx::KeyState::SimpleMask);
+            openkey::Composition reopenWord;
+            const bool keepReopen = plainSpace && !state.composition.empty();
+            if (keepReopen) reopenWord = state.composition;
             if (unrepaired && plainSpace && !otherHeld) {
                 diagnose(ic, "terminal:repaired", "rollover-boundary");
                 state.emitting = true;
@@ -1647,16 +1661,16 @@ private:
                 state.emitting = false;
                 event.filterAndAccept();
             } else if (unrepaired && plainSpace && !repeat && shell.size() < kTerminalShellLimit) {
-                // Space while the last letter is still down: the space goes in
-                // raw and the finished words are repaired with the next free key.
+                // Space while a letter is still down: take the space ourselves
+                // so it is not also inserted raw, and let the one-character
+                // drainer write the marked word and the space.
                 diagnose(ic, "terminal:deferred", "rollover-space");
                 state.terminalCarry += state.composition.text() + " ";
-                state.terminalWord += " ";
                 state.composition.clear();
+                state.terminalReopen = std::move(reopenWord);
+                event.filterAndAccept();
                 return true;
-            } else if (unrepaired && !otherHeld &&
-                       (key.sym() == FcitxKey_Return || key.sym() == FcitxKey_KP_Enter) &&
-                       !(key.states() & fcitx::KeyState::SimpleMask)) {
+            } else if (unrepaired && plainEnter && !otherHeld) {
                 // Repair, then let Enter itself go native. fcitx emits the commit
                 // before its "not handled" reply, and GNOME applies the commit
                 // before it forwards the key (measured 13/13, alpha.10 notes).
@@ -1664,16 +1678,46 @@ private:
                 state.emitting = true;
                 ic->commitString(openkey::utf8(edit(shell, wanted(state.composition))));
                 state.emitting = false;
+            } else if (unrepaired && plainEnter && otherHeld) {
+                // A multi-character commit would be dropped while the letter is
+                // held, and dropping the word here deletes letters already
+                // removed by the drainer. Finish the repair, then commit the newline.
+                state.terminalPending = U'\n';
+                event.filterAndAccept();
+                return true;
+            } else if (unrepaired && plainTab) {
+                if (!otherHeld) {
+                    diagnose(ic, "terminal:repaired", "rollover-tab");
+                    state.emitting = true;
+                    ic->commitString(openkey::utf8(edit(shell, wanted(state.composition))));
+                    state.emitting = false;
+                } else {
+                    state.terminalPending = U'\t';
+                    event.filterAndAccept();
+                    return true;
+                }
             } else if (unrepaired) {
                 diagnose(ic, "terminal:raw-word", "rollover-unrepaired");
             }
-            // Boundaries stay native. No reopening earlier words across spaces,
-            // cursor movement, Enter/Tab, shortcuts or focus/reset events.
+            // Arrows, Escape and shortcuts stay native. Space keeps the syllable
+            // so one Backspace can still đổi dấu / bỏ dấu.
             state.composition.clear();
             clearDirect(state);
+            if (keepReopen) state.terminalReopen = std::move(reopenWord);
             return true;
         }
-        if (shell.empty()) {
+        if (shell.empty() && !syllable) {
+            // One Backspace after Space reopens that syllable. The native key
+            // deletes the space; the next tone key edits the restored word.
+            if (backspace && state.terminalReopen && !repeat) {
+                state.composition = *state.terminalReopen;
+                state.terminalWord = state.composition.text();
+                state.terminalReopen.reset();
+                state.plainCommit = !state.terminalWord.empty();
+                state.nativeRawWord = false;
+                return true;
+            }
+            state.terminalReopen.reset();
             // Never adopt a native prefix. We may erase only our own commits.
             const bool rawWord = state.nativeRawWord;
             state.composition.clear();
@@ -1698,23 +1742,20 @@ private:
         }
         const auto payload = edit(before, after);
         if (payload.size() > 1 && otherHeld) {
-            // Rollover: xterm would drop this commit. The key goes in raw now
-            // (xterm writes it like any native key) and the shell word is
-            // tracked as raw text. Once nothing is held, the drainer sends one
-            // character per millisecond, which xterm accepts immediately.
-            // Auto-repeat gives up the word.
-            if (repeat || before.size() >= kTerminalShellLimit) return giveUp("key-rollover");
-            auto raw = before;
-            if (backspace) raw.pop_back();
-            else raw.push_back(static_cast<char32_t>(symbol));
-            diagnose(ic, "terminal:deferred", "key-rollover");
-            state.composition = std::move(candidate);
-            state.terminalWord = openkey::utf8(raw);
-            if (raw.empty()) {
-                state.composition.clear();
-                clearDirect(state);
+            // xterm drops a multi-character commit while a key is down, and
+            // accepts a one-character keypress. Step one codepoint now and
+            // take the key, so the raw letter is not inserted as well. The
+            // drainer sends the rest, including while this chord is held.
+            // Auto-repeat is swallowed: giving the word up left the rest raw.
+            if (before.size() >= kTerminalShellLimit) return giveUp("key-rollover");
+            if (repeat) {
+                event.filterAndAccept();
+                return true;
             }
-            return true; // not accepted: the client receives the raw key
+            state.composition = std::move(candidate);
+            if (!stepTerminalRepair(ic)) return giveUp("key-rollover");
+            event.filterAndAccept();
+            return true;
         }
         state.composition = std::move(candidate);
         // After a commit the shell holds exactly `after`; an earlier word that
@@ -1735,10 +1776,22 @@ private:
     // be the way a mark appears during typing.
     bool stepTerminalRepair(fcitx::InputContext* ic) {
         auto& state = *ic->propertyFor(&factory_);
-        if (!state.heldKeys.empty() || !state.terminalProbe.terminal() || !terminalCandidate(ic)) return false;
+        if (!state.terminalProbe.terminal() || !terminalCandidate(ic)) return false;
         const auto shell = openkey::codepoints(state.terminalWord);
         const auto want = openkey::codepoints(state.terminalCarry) + openkey::codepoints(state.composition.text());
-        if (shell.empty() || shell == want || shell.size() > kTerminalShellLimit) return false;
+        const bool idle = shell == want || (shell.empty() && want.empty());
+        if (idle && state.terminalPending) {
+            const auto ch = std::exchange(state.terminalPending, 0);
+            state.composition.clear();
+            state.terminalCarry.clear();
+            state.terminalWord.clear();
+            state.plainCommit = false;
+            state.emitting = true;
+            ic->commitString(openkey::utf8(std::u32string(1, ch)));
+            state.emitting = false;
+            return true;
+        }
+        if (idle || shell.size() > kTerminalShellLimit) return false;
         std::size_t same = 0;
         while (same < shell.size() && same < want.size() && shell[same] == want[same]) ++same;
         const auto payload = std::u32string(shell.size() - same, U'\x7f') + want.substr(same);
@@ -1765,10 +1818,10 @@ private:
         state.emitting = false;
         return true;
     }
-    // Once the chord is up, each remaining character is its own commit 1 ms
-    // apart. A one-character commit is a keypress, so it does not wait until
-    // xterm has cleared _keyDownSeen the way a multi-character commit must.
-    // Nothing is deleted while a key is still held.
+    // Each remaining character is its own commit 1 ms apart, including while a
+    // key is still held. A one-character commit is a keypress, so xterm writes
+    // it during the chord. Enter/Tab pressed mid-repair is sent when the word
+    // matches, not by abandoning the letters already deleted.
     static constexpr uint64_t kTerminalRepairUs = 1000;
     void repairTerminalIdle(fcitx::InputContext* ic) {
         if (!stepTerminalRepair(ic)) return;
@@ -1779,13 +1832,15 @@ private:
         const auto disarm = [&]() {
             if (state.terminalRepairTimer) state.terminalRepairTimer->setEnabled(false);
         };
-        if (!state.terminalProbe.terminal() || !terminalCandidate(ic) || !state.heldKeys.empty()) {
+        if (!state.terminalProbe.terminal() || !terminalCandidate(ic)) {
             disarm();
             return;
         }
         const auto shell = openkey::codepoints(state.terminalWord);
         const auto want = openkey::codepoints(state.terminalCarry) + openkey::codepoints(state.composition.text());
-        if (shell.empty() || shell == want || shell.size() > kTerminalShellLimit) {
+        const bool idle = shell == want || (shell.empty() && want.empty());
+        const bool pending = state.terminalPending != 0 && idle;
+        if (!pending && (idle || shell.size() > kTerminalShellLimit)) {
             disarm();
             return;
         }
@@ -3089,6 +3144,8 @@ private:
         state.placed.clear();
         state.terminalWord.clear();
         state.terminalCarry.clear();
+        state.terminalReopen.reset();
+        state.terminalPending = 0;
         if (state.terminalRepairTimer) state.terminalRepairTimer->setEnabled(false);
         state.preeditDrifted = false;
         state.repairNativePrime = false;

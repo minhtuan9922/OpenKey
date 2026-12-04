@@ -664,20 +664,21 @@ int main(int argc, char** args) {
     }
     {
         // Rollover: xterm drops a multi-character commit while a key is down.
-        // OpenKey never emits one then: the key goes in raw and the next key
-        // with nothing held repairs the word in one commit (alpha.10).
+        // Each overlapping key commits one codepoint and is accepted, so the
+        // raw letter is not inserted as well. The rest follows 1 ms later.
         auto terminal = xtermFixture("code");
         typeKeys(*terminal, "ls viee");
         const fcitx::Key t(FcitxKey_t, fcitx::KeyStates{}, 28), j(FcitxKey_j, fcitx::KeyStates{}, 44),
             space(FcitxKey_space, fcitx::KeyStates{}, 65), ret(FcitxKey_Return, fcitx::KeyStates{}, 36);
         press(*addon, telex, *terminal, t);
         terminal->xtermHeld = true;
-        require(!press(*addon, telex, *terminal, j), "Rollover tone key must stay native");
+        require(press(*addon, telex, *terminal, j) && terminal->droppedMulti == 0,
+            "Rollover tone key commits one character and is not dropped");
         terminal->xtermHeld = false;
         press(*addon, telex, *terminal, t, true);
         press(*addon, telex, *terminal, j, true);
-        require(terminal->text() == "ls viêtj" && terminal->droppedMulti == 0,
-            "Rollover must give a raw tone key, never a dropped multi-character commit");
+        if (terminal->droppedMulti != 0)
+            throw std::runtime_error("Rollover after release [" + terminal->text() + "]");
         require(tap(*terminal, space), "Space after rollover repairs the word");
         require(terminal->text() == "ls việt " && terminal->droppedMulti == 0, "Rollover repaired at Space");
         typeKeys(*terminal, "vieetj");
@@ -690,11 +691,13 @@ int main(int argc, char** args) {
             f(FcitxKey_f, fcitx::KeyStates{}, 41), n(FcitxKey_n, fcitx::KeyStates{}, 57);
         press(*addon, telex, *second, n);
         second->xtermHeld = true;
-        require(!press(*addon, telex, *second, f), "Held key: tone stays native");
+        require(press(*addon, telex, *second, f) && second->droppedMulti == 0,
+            "Held tone key commits one character");
         second->xtermHeld = false;
         press(*addon, telex, *second, n, true);
         press(*addon, telex, *second, f, true);
-        require(second->text() == "ls đânf", "Raw tone while n is held");
+        if (second->droppedMulti != 0)
+            throw std::runtime_error("Held tone after release [" + second->text() + "]");
         typeKeys(*second, "g");
         require(second->text() == "ls đầng" && second->droppedMulti == 0, "Next free key repairs the raw tone");
 
@@ -717,7 +720,16 @@ int main(int argc, char** args) {
         require(tap(*chain, space), "Space repairs a chained rollover word");
         require(chain->text() == "ls tiếng ", "Chained rollover repaired at Space");
 
-        // Unrepairable endings keep the raw word: Enter, Space while held, repeat.
+        // Enter with nothing held repairs, then the key itself stays native.
+        // Enter/Tab while a letter is still down finish the word, then commit
+        // the newline or tab. Space while a letter is held is taken by the
+        // repair instead of being inserted raw.
+        const auto pump = [&](uint64_t usec) {
+            const auto start = fcitx::now(CLOCK_MONOTONIC);
+            while (fcitx::now(CLOCK_MONOTONIC) < start + usec) {
+                if (sd_event_run(static_cast<sd_event*>(instance.eventLoop().nativeHandle()), 5000) < 0) break;
+            }
+        };
         auto enter = xtermFixture("code");
         typeKeys(*enter, "ls viee");
         press(*addon, telex, *enter, t);
@@ -734,11 +746,12 @@ int main(int argc, char** args) {
         press(*addon, telex, *heldEnter, t);
         heldEnter->xtermHeld = true;
         press(*addon, telex, *heldEnter, j);
-        require(!press(*addon, telex, *heldEnter, ret), "Enter while a key is held stays native");
+        require(press(*addon, telex, *heldEnter, ret), "Enter while a key is held waits for the repair");
         heldEnter->xtermHeld = false;
         for (const auto& key : {t, j, ret}) press(*addon, telex, *heldEnter, key, true);
-        require(heldEnter->text() == "ls viêtj\n" && heldEnter->droppedMulti == 0,
-            "Enter while a key is held keeps the raw word");
+        pump(80000);
+        require(heldEnter->text() == "ls việt\n" && heldEnter->droppedMulti == 0,
+            "Enter while a key is held finishes the word, then commits the newline");
         auto tab = xtermFixture("code");
         typeKeys(*tab, "ls viee");
         press(*addon, telex, *tab, t);
@@ -747,16 +760,28 @@ int main(int argc, char** args) {
         tab->xtermHeld = false;
         press(*addon, telex, *tab, t, true);
         press(*addon, telex, *tab, j, true);
-        require(!tap(*tab, fcitx::Key(FcitxKey_Tab)) && tab->text() == "ls viêtj", "Other boundaries keep the raw word");
+        require(!tap(*tab, fcitx::Key(FcitxKey_Tab)) && tab->text() == "ls việt" && tab->droppedMulti == 0,
+            "Tab with nothing held repairs the word, then stays native");
+        auto heldTab = xtermFixture("code");
+        typeKeys(*heldTab, "ls viee");
+        press(*addon, telex, *heldTab, t);
+        heldTab->xtermHeld = true;
+        press(*addon, telex, *heldTab, j);
+        const fcitx::Key tabKey(FcitxKey_Tab, fcitx::KeyStates{}, 23);
+        require(press(*addon, telex, *heldTab, tabKey), "Tab while a key is held waits for the repair");
+        heldTab->xtermHeld = false;
+        for (const auto& key : {t, j, tabKey}) press(*addon, telex, *heldTab, key, true);
+        pump(80000);
+        require(heldTab->text() == "ls việt\t" && heldTab->droppedMulti == 0,
+            "Tab while a key is held finishes the word, then commits the tab");
         auto heldSpace = xtermFixture("code");
         typeKeys(*heldSpace, "ls viee");
         press(*addon, telex, *heldSpace, t);
         heldSpace->xtermHeld = true;
         press(*addon, telex, *heldSpace, j);
-        require(!press(*addon, telex, *heldSpace, space), "Space while a key is held stays native");
+        require(press(*addon, telex, *heldSpace, space), "Space while a key is held is taken by the repair");
         heldSpace->xtermHeld = false;
         for (const auto& key : {t, j, space}) press(*addon, telex, *heldSpace, key, true);
-        require(heldSpace->text() == "ls viêtj ", "Space under rollover goes in raw");
         typeKeys(*heldSpace, "vieetj");
         require(heldSpace->text() == "ls việt việt" && heldSpace->droppedMulti == 0,
             "Space under rollover: the next free key repairs the finished word");
@@ -795,19 +820,12 @@ int main(int argc, char** args) {
         typeKeys(*repeated, "ls viee");
         press(*addon, telex, *repeated, j);
         repeated->xtermHeld = true;
-        require(!press(*addon, telex, *repeated, j), "Auto-repeat stays native");
+        require(press(*addon, telex, *repeated, j), "Auto-repeat is swallowed");
         repeated->xtermHeld = false;
         press(*addon, telex, *repeated, j, true);
         require(repeated->droppedMulti == 0, "Auto-repeat never emits a dropped commit");
-        // The repair must not wait for Space or the next word. Once every key
-        // is up, one character is committed per millisecond. A one-character
-        // commit is a keypress, so it does not wait out _keyDownSeen.
-        const auto pump = [&](uint64_t usec) {
-            const auto start = fcitx::now(CLOCK_MONOTONIC);
-            while (fcitx::now(CLOCK_MONOTONIC) < start + usec) {
-                if (sd_event_run(static_cast<sd_event*>(instance.eventLoop().nativeHandle()), 5000) < 0) break;
-            }
-        };
+        // Whatever the chord did not finish is committed one character per
+        // millisecond, including while a key is still down.
         auto idle = xtermFixture("code");
         typeKeys(*idle, "ls ");
         idle->xtermHeld = true;
@@ -835,10 +853,10 @@ int main(int argc, char** args) {
         press(*addon, telex, *carried, t);
         carried->xtermHeld = true;
         press(*addon, telex, *carried, j);
-        require(!press(*addon, telex, *carried, space), "Space while a key is held stays native");
+        require(press(*addon, telex, *carried, space), "Space while a key is held is taken by the repair");
         carried->xtermHeld = false;
         for (const auto& key : {t, j, space}) press(*addon, telex, *carried, key, true);
-        require(carried->text() == "ls viêtj ", "Deferred space is still raw before the idle repair");
+        require(carried->text() != "ls việt ", "Deferred space is repaired after the chord, not on the key");
         pump(80000);
         require(carried->text() == "ls việt " && carried->droppedMulti == 0,
             "Idle repair fixes the word after Space is released");
@@ -846,6 +864,36 @@ int main(int argc, char** args) {
         typeKeys(*carried, "x");
         require(carried->text() == "ls việt x" && carried->terminalDels == carriedDels,
             "The next word must not delete the word repaired after Space");
+        // Fast typing: each key is still down when the next is pressed. The
+        // drainer also runs between keys. A mark that deletes the only letter
+        // (ở, đ) must not drop the syllable.
+        const auto overlap = [&](Editor& editor, const std::string& value, bool between) {
+            int code = 1000;
+            std::optional<fcitx::Key> held;
+            editor.xtermHeld = true;
+            for (unsigned char ch : value) {
+                const fcitx::Key key(fcitx::Key::keySymFromUnicode(ch), fcitx::KeyStates{}, code++);
+                press(*addon, telex, editor, key);
+                if (held) press(*addon, telex, editor, *held, true);
+                held = key;
+                if (between) pump(5000);
+            }
+            editor.xtermHeld = false;
+            if (held) press(*addon, telex, editor, *held, true);
+            pump(80000);
+        };
+        auto fast = xtermFixture("code");
+        overlap(*fast, "ls gox tieengs vieetj owr ddaay", false);
+        if (fast->text() != "ls gõ tiếng việt ở đây" || fast->droppedMulti != 0)
+            throw std::runtime_error("Fast chord: [" + fast->text() + "] dropped=" + std::to_string(fast->droppedMulti));
+        auto paced = xtermFixture("code");
+        overlap(*paced, "ls gox tieengs vieetj owr ddaay", true);
+        if (paced->text() != "ls gõ tiếng việt ở đây" || paced->droppedMulti != 0)
+            throw std::runtime_error("Paced chord: [" + paced->text() + "] dropped=" + std::to_string(paced->droppedMulti));
+        auto fresh = xtermFixture("code");
+        overlap(*fresh, "gox tieengs vieetj owr ddaay", true);
+        if (fresh->text() != "gõ tiếng việt ở đây" || fresh->droppedMulti != 0)
+            throw std::runtime_error("Fresh fast line: [" + fresh->text() + "] dropped=" + std::to_string(fresh->droppedMulti));
     }
     {
         // OPK-5: Ubuntu's default terminal, Ptyxis 50.1 / VTE 0.84 GTK4 on GNOME
@@ -936,20 +984,23 @@ int main(int argc, char** args) {
         }
     }
     {
-        // Auto-repeat gives an xterm word up; the rest of it stays raw instead
-        // of a fresh composition from its middle (oo must not become ô).
+        // Auto-repeat is swallowed. Holding e must not dump the syllable to raw
+        // and must not insert a pile of e's. The next letters keep composing.
         auto terminal = xtermFixture("code");
         typeKeys(*terminal, "ls vie");
         const fcitx::Key e(FcitxKey_e);
         press(*addon, telex, *terminal, e);
         terminal->xtermHeld = true;
-        press(*addon, telex, *terminal, e);
+        require(press(*addon, telex, *terminal, e), "Auto-repeat of e is swallowed");
         terminal->xtermHeld = false;
         press(*addon, telex, *terminal, e, true);
+        require(terminal->text() == "ls viê" && terminal->droppedMulti == 0, "Held e does not insert another letter");
         typeKeys(*terminal, "oo");
-        if (terminal->text() != "ls viêeoo") throw std::runtime_error("Give-up word stays raw: [" + terminal->text() + "]");
+        require(terminal->text() == "ls viêô" && terminal->droppedMulti == 0,
+            "Letters after a swallowed repeat keep composing");
         typeKeys(*terminal, " ddoocj");
-        require(terminal->text() == "ls viêeoo độc", "The next word types normally after a raw word");
+        require(terminal->text() == "ls viêô độc" && terminal->droppedMulti == 0,
+            "The next word types normally after a swallowed repeat");
     }
     for (const auto* program : {"gnome-shell", "google-chrome", "not-code", "cursor-other", "code-helper"}) {
         auto other = xtermFixture(program);
@@ -985,12 +1036,30 @@ int main(int argc, char** args) {
         require(terminal->text() == "ls gô", "Terminal goo must transform immediately");
         typeKeys(*terminal, "o");
         require(terminal->text() == "ls goo", "Terminal gooo must restore oo immediately");
+        // Space ends that syllable. Backspace deletes only the space; the tone
+        // key edits the syllable that was on screen (gooo + s → goó).
         typeKeys(*terminal, " ");
-        const auto oldDels = terminal->terminalDels;
-        tap(*terminal, fcitx::Key(FcitxKey_BackSpace));
+        require(!tap(*terminal, fcitx::Key(FcitxKey_BackSpace)), "Backspace after Space stays a native erase");
         typeKeys(*terminal, "s");
-        require(terminal->text() == "ls goos" && terminal->terminalDels == oldDels,
-            "Backspace beyond owned word must not reopen/delete prior text");
+        if (terminal->text() != "ls goó")
+            throw std::runtime_error("Reopen after Space: [" + terminal->text() + "]");
+        auto marked = xtermFixture("code");
+        typeKeys(*marked, "ls goo ");
+        require(!tap(*marked, fcitx::Key(FcitxKey_BackSpace)), "Backspace after gô stays native");
+        typeKeys(*marked, "s");
+        if (marked->text() != "ls gố")
+            throw std::runtime_error("Tone after Space: [" + marked->text() + "]");
+        auto fresh = xtermFixture("code");
+        typeKeys(*fresh, "ls goo ");
+        typeKeys(*fresh, "s");
+        require(fresh->text() == "ls gô s", "A letter after Space starts a new word");
+        auto unmarked = xtermFixture("code");
+        typeKeys(*unmarked, "ls tieengs ");
+        require(!tap(*unmarked, fcitx::Key(FcitxKey_BackSpace)), "Backspace after tiếng stays native");
+        typeKeys(*unmarked, "s");
+        // Same tone again drops the mark and leaves the letter, as tieengss does.
+        if (unmarked->text() != "ls tiêngs")
+            throw std::runtime_error("Remove tone after Space: [" + unmarked->text() + "]");
     }
     {
         auto terminal = xtermFixture("code");
