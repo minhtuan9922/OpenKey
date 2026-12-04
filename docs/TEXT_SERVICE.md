@@ -31,9 +31,37 @@ Giữ Shift dùng ký hiệu US; Ctrl/Alt/Win và layout khác được giữ ng
 Test-key không phát phím; nếu không gửi được sự kiện, phím vật lý đi tiếp.
 Không thay layout mặc định hoặc cấu hình bàn phím của Windows.
 
+Ô mật khẩu có thể tắt TSF editing hoặc không cung cấp document context. Bước
+chuẩn hóa hàng số/ký hiệu không phụ thuộc context đọc được và không dùng
+GetText/SetText, clipboard hay engine chuyển dấu. Vẫn bỏ qua secure activation,
+callback ngoài foreground, context không khớp và tổ hợp Ctrl/Alt/Win. Fixture
+kiểm tra `4–9` với password/numeric-password và callback không có context;
+ca không context thất bại trước bản sửa và đạt sau sửa. Đây chưa phải nghiệm
+thu nhập phím thật trong ô password của Chrome/Edge. Cần cập nhật DLL và thoát
+hoàn toàn/mở lại trình duyệt để thử bản mới; không dùng mật khẩu thật để test.
+
 Sau cập nhật DLL, đóng/mở lại ứng dụng để nạp bản mới. Bộ kiểm thử x64/x86
 đạt 1.876 ca mỗi kiến trúc, gồm hàng số, Shift, OEM, lặp phím, lỗi gửi,
 focus và ưu tiên VNI bằng backend giả; nhập phím thật vẫn cần nghiệm thu.
+
+### Ctrl + Alt trong VS Code bị nhận thành ký tự thường
+
+Nếu `Ctrl + Alt + B` chèn `b` thay vì bật/tắt vùng chat, kiểm tra cách VS Code
+nhận AltGr khi dùng layout nền Vietnamese. Việc hook OpenKey chuyển tiếp phím
+không bảo đảm VS Code diễn giải modifier thành Ctrl+Alt.
+VS Code có tùy chọn trong User Settings:
+
+```json
+"keyboard.mapAltGrToCtrlAlt": true
+```
+
+Tùy chọn này cũng khiến AltGr được dùng như Ctrl+Alt để khớp shortcut. Không
+đổi keybinding của ứng dụng hoặc layout mặc định Windows. Báo cáo upstream
+[VS Code #283735](https://github.com/microsoft/vscode/issues/283735) mô tả
+cùng hiện tượng, gồm tổ hợp Ctrl+Alt+B. Đây là hướng khắc phục phía VS Code,
+không phải bằng chứng service OpenKey nuốt phím hoặc đã sửa lỗi trên mọi host.
+Sau khi đổi setting, thử lại trong editor và ô nhập chat; nếu chưa cập nhật,
+chạy **Developer: Reload Window**. Nghiệm thu phím thật vẫn cần người dùng xác nhận.
 
 ### Khóa và mở khóa Windows
 

@@ -6,7 +6,7 @@
 [Setup]
 AppId={{88759ADC-2201-4DF1-A68A-687EB37B1A02}
 AppName=OpenKey Fluent Beta
-AppVersion=3.0.10
+AppVersion=3.0.11
 AppPublisher=OpenKey contributors
 DefaultDirName={localappdata}\Programs\OpenKey-Fluent
 DefaultGroupName=OpenKey Fluent
@@ -103,7 +103,7 @@ Name: "{userprograms}\OpenKey Fluent\OpenKey Settings"; Filename: "{app}\OpenKey
 Name: "{userdesktop}\OpenKey"; Filename: "{app}\{code:EngineName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{code:EngineName}"; Description: "{cm:StartApp}"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent unchecked runasoriginaluser
+Filename: "{app}\{code:EngineName}"; Description: "{cm:StartApp}"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
 #include "RuntimePolicy.iss"

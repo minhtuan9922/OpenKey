@@ -33,7 +33,7 @@ $mutations = @(
     ($source.Replace('DestDir: "{app}"', 'DestDir: "{userappdata}"')),
     ($source.Replace('#ifndef OnlineSetup', '#ifdef OnlineSetup')),
     ($source.Replace('Source: "{#PayloadX64}', '#ifndef OnlineSetup' + "`n" + 'Source: "{#PayloadX64}')),
-    ($source.Replace('postinstall nowait skipifsilent unchecked', 'postinstall nowait')),
+    ($source.Replace('postinstall nowait skipifsilent', 'postinstall nowait')),
     ($source + "`n#include `"other.iss`"`n"),
     ($source + "`nRegWriteDWordValue(HKCU, 'fixture', 'value', 1);`n"),
     ($source + "`nDeleteFile('fixture');`n"),

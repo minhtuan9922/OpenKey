@@ -569,7 +569,11 @@ namespace OpenKeyTextService {
             return consumed;
         }
         wchar_t RawKey(ITfContext* target, WPARAM key) {
-            if (!foregroundKeys || target != context.Get() || Disabled(target) || key > 255) return 0;
+            // Password controls can disable TSF editing or expose no document.
+            // Translating a physical key from the Vietnamese base layout is
+            // independent of text access: never request a range or engine edit
+            // here. Keep secure-desktop, focus and activation guards intact.
+            if (secure || !foregroundKeys || target != context.Get() || key > 255) return 0;
             // Native input requires an activated TSF service. Isolated fixtures
             // supply their own character/sender backends without activation.
             if (!manager && rawCharacter == RawCharacter) return 0;

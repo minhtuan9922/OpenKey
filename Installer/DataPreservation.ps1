@@ -58,8 +58,8 @@ function Assert-OpenKeyDataPreservation {
     }
     $runBlock = [regex]::Match($Source, '(?ims)^\[Run\]\s*$(.*?)^\[').Groups[1].Value
     $run = @($runBlock -split '\r?\n' | Where-Object { $_.Trim() -and -not $_.TrimStart().StartsWith(';') })
-    $expectedRun = 'Filename: "{app}\{code:EngineName}"; Description: "{cm:StartApp}"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent unchecked runasoriginaluser'
+    $expectedRun = 'Filename: "{app}\{code:EngineName}"; Description: "{cm:StartApp}"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser'
     if ($run.Count -ne 1 -or $run[0].Trim() -cne $expectedRun) {
-        throw 'Data preservation: app launch must remain opt-in, postinstall and skipped when silent.'
+        throw 'Data preservation: app launch must remain selectable, postinstall, as original user and skipped when silent.'
     }
 }

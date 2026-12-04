@@ -15,8 +15,8 @@ using namespace Microsoft::UI::Xaml;
 
 namespace
 {
-    constexpr wchar_t OpenKeyVersion[] = L"3.0.10";
-    constexpr uint32_t OpenKeyVersionCode = 0x000A0003; // Packed 3.0.10, low byte = major.
+    constexpr wchar_t OpenKeyVersion[] = L"3.0.11";
+    constexpr uint32_t OpenKeyVersionCode = 0x000B0003; // Packed 3.0.11, low byte = major.
 
     hstring buildDate()
     {

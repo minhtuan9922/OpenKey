@@ -158,7 +158,8 @@ hash và nguồn trước khi chạy, không tắt các cơ chế bảo vệ Win
   Runtime trả 3010/1641: yêu cầu khởi động lại rồi chạy lại setup, không tự reboot.
 - Cài silent chỉ tiếp tục khi runtime đã đủ; không tự đồng ý cài runtime.
 - Yêu cầu thoát engine ở tray và đóng UI trước cài/gỡ; không tự kill process.
-- Cuối cài có tùy chọn chạy engine, mặc định không chọn; silent không chạy app.
+- Cuối cài có tùy chọn chạy engine, mặc định được chọn và có thể bỏ chọn;
+  silent không chạy app.
 - Gỡ trong Windows Installed apps/Apps & features, giữ registry settings/macro;
   không gỡ VC++ runtime dùng chung. Setup không ghi lựa chọn tự khởi động.
   Nếu đã bật tự khởi động trong OpenKey, tắt trong ứng dụng trước khi gỡ để
