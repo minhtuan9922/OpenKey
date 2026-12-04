@@ -61,7 +61,7 @@ if(OPENKEY_BUILD_SMOKE_TESTS)
 
     add_executable(openkey_direct_tests ${PROJECT_SOURCE_DIR}/Tests/LinuxDirectInputTests.cpp)
     target_include_directories(openkey_direct_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(openkey_direct_tests PRIVATE openkey_engine Fcitx5::Core ${CMAKE_DL_LIBS})
+    target_link_libraries(openkey_direct_tests PRIVATE openkey_engine Fcitx5::Core ${CMAKE_DL_LIBS} systemd)
     target_compile_features(openkey_direct_tests PRIVATE cxx_std_20)
     target_compile_options(openkey_direct_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
     add_dependencies(openkey_direct_tests openkey_fcitx5)

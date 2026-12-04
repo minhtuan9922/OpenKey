@@ -10,6 +10,7 @@
 #include <fcitx/instance.h>
 #include <fcitx-config/iniparser.h>
 #include <dlfcn.h>
+#include <systemd/sd-event.h>
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -798,6 +799,53 @@ int main(int argc, char** args) {
         repeated->xtermHeld = false;
         press(*addon, telex, *repeated, j, true);
         require(repeated->droppedMulti == 0, "Auto-repeat never emits a dropped commit");
+        // The repair must not wait for Space or the next word. Once every key
+        // is up, one character is committed per millisecond. A one-character
+        // commit is a keypress, so it does not wait out _keyDownSeen.
+        const auto pump = [&](uint64_t usec) {
+            const auto start = fcitx::now(CLOCK_MONOTONIC);
+            while (fcitx::now(CLOCK_MONOTONIC) < start + usec) {
+                if (sd_event_run(static_cast<sd_event*>(instance.eventLoop().nativeHandle()), 5000) < 0) break;
+            }
+        };
+        auto idle = xtermFixture("code");
+        typeKeys(*idle, "ls ");
+        idle->xtermHeld = true;
+        int idleCode = 300;
+        std::optional<fcitx::Key> idleHeld;
+        for (const char ch : std::string("tieengs")) {
+            const fcitx::Key key(fcitx::Key::keySymFromUnicode(static_cast<unsigned char>(ch)), fcitx::KeyStates{}, idleCode++);
+            press(*addon, telex, *idle, key);
+            if (idleHeld) press(*addon, telex, *idle, *idleHeld, true);
+            idleHeld = key;
+        }
+        idle->xtermHeld = false;
+        press(*addon, telex, *idle, *idleHeld, true);
+        require(idle->text() != "ls tiếng", "Rollover word stays raw until the idle repair");
+        const auto idleBefore = idle->terminalDels;
+        pump(80000);
+        require(idle->text() == "ls tiếng" && idle->droppedMulti == 0 && idle->terminalDels > idleBefore,
+            "Released keys repair the word before Space");
+        const auto idleRepaired = idle->terminalDels;
+        require(!tap(*idle, space), "Space after idle repair stays native");
+        require(idle->text() == "ls tiếng " && idle->terminalDels == idleRepaired,
+            "Space must not delete a word already repaired");
+        auto carried = xtermFixture("code");
+        typeKeys(*carried, "ls viee");
+        press(*addon, telex, *carried, t);
+        carried->xtermHeld = true;
+        press(*addon, telex, *carried, j);
+        require(!press(*addon, telex, *carried, space), "Space while a key is held stays native");
+        carried->xtermHeld = false;
+        for (const auto& key : {t, j, space}) press(*addon, telex, *carried, key, true);
+        require(carried->text() == "ls viêtj ", "Deferred space is still raw before the idle repair");
+        pump(80000);
+        require(carried->text() == "ls việt " && carried->droppedMulti == 0,
+            "Idle repair fixes the word after Space is released");
+        const auto carriedDels = carried->terminalDels;
+        typeKeys(*carried, "x");
+        require(carried->text() == "ls việt x" && carried->terminalDels == carriedDels,
+            "The next word must not delete the word repaired after Space");
     }
     {
         // OPK-5: Ubuntu's default terminal, Ptyxis 50.1 / VTE 0.84 GTK4 on GNOME
