@@ -375,6 +375,9 @@ struct State : fcitx::InputContextProperty {
     // One repair character at a time. A multi-character commit is dropped while
     // a key is down; a one-character commit is not.
     std::unique_ptr<fcitx::EventSourceTime> terminalRepairTimer;
+    std::unique_ptr<fcitx::EventSourceTime> silentProbeTimer; // TerminalProbe::silentDeadline
+    bool terminalAwaitReport = false; // a drainer commit not yet reported by the textarea
+    bool terminalStepUnreleased = false; // a drainer commit since the last key release (see otherHeld)
     // alpha.9: this focus session was recognized as an xterm.js terminal (sticky).
     openkey::TerminalProbe terminalProbe;
     // Physical keys pressed and not yet released, for terminal commit safety.
@@ -494,7 +497,12 @@ public:
                     seedTerminalRepair(ic);
                     return;
                 }
-                if (state.terminalProbe.terminal()) return;
+                if (state.terminalProbe.terminal()) {
+                    // The textarea took the drainer's last character: send the next.
+                    if (std::exchange(state.terminalAwaitReport, false) && !state.emitting)
+                        scheduleTerminalRepair(ic);
+                    return;
+                }
                 if (!state.emitting && state.nativePrefixStale && !state.nativeExpected && !state.nativeObserved)
                     state.nativePrefixStale = false; // the client reported after those letters
                 if (!state.emitting && styleFor(ic) == InputStyle::NativeDirect && repairNativePrefix(ic)) return;
@@ -757,6 +765,8 @@ public:
         state->imEditExpected.reset();
         state->heldKeys.clear();
         if (state->terminalRepairTimer) state->terminalRepairTimer->setEnabled(false);
+        state->terminalAwaitReport = false;
+        if (state->silentProbeTimer) state->silentProbeTimer->setEnabled(false);
         state->lastReason.clear();
         // EN/VI comes back through activate. A recovery buffer left by the
         // previous method would swallow every following key.
@@ -789,18 +799,27 @@ public:
         const int code = event.rawKey().code();
         const bool repeat = !event.isRelease() && !event.key().isModifier() &&
             std::find(state.heldKeys.begin(), state.heldKeys.end(), code) != state.heldKeys.end();
-        if (event.isRelease()) std::erase(state.heldKeys, code);
+        if (event.isRelease()) { std::erase(state.heldKeys, code); state.terminalStepUnreleased = false; }
         else if (!event.key().isModifier() && !repeat && state.heldKeys.size() < 16) state.heldKeys.push_back(code);
         const bool probing = !event.isRelease() && !event.key().isModifier() &&
             !state.terminalProbe.terminal() && probeCandidate(ic);
         if (probing) state.terminalProbe.prime(openkey::Snapshot::read(ic->surroundingText(), true));
+        const auto now = fcitx::now(CLOCK_MONOTONIC);
+        if (probing) trySilentTerminal(ic, now);
         keyEventImpl(event, repeat);
         if (!probing || state.terminalProbe.terminal()) return;
         // What reached the client natively, for TerminalProbe. Our own edits void the window.
         const auto key = event.key();
         const auto symbol = fcitx::Key::keySymToUnicode(key.sym());
-        if (event.accepted() || shortcutKey(key) || symbol < 0x20 || symbol == 0x7f) state.terminalProbe.invalidate();
-        else state.terminalProbe.nativeKey(symbol);
+        if (event.accepted() || shortcutKey(key) || symbol < 0x20 || symbol == 0x7f) {
+            const bool lineEnds = !event.accepted() && !shortcutKey(key) &&
+                (key.sym() == FcitxKey_Return || key.sym() == FcitxKey_KP_Enter);
+            state.terminalProbe.invalidate(lineEnds);
+        } else {
+            const bool armed = state.terminalProbe.silentDeadline() != 0;
+            state.terminalProbe.nativeKey(symbol, now);
+            if (!armed && state.terminalProbe.silentDeadline()) armSilentProbe(ic);
+        }
     }
 
     void keyEventImpl(fcitx::KeyEvent& event, bool repeat) {
@@ -1470,6 +1489,45 @@ private:
     // IUTF8 line discipline (bash/readline, cat). This is deliberately opt-in.
     static constexpr std::size_t kTerminalShellLimit = 64; // codepoints of unrepaired shell text
 
+    // Kitty keyboard protocol: the xterm.js textarea never reports a native key
+    // (TerminalProbe::silent). Checked on each key and by a timer at the
+    // deadline, so fast typing is recognized without a pause. Same handover as
+    // an echo verdict. Only a context that advertises and has sent surrounding
+    // text: one without it is silent for every application.
+    bool trySilentTerminal(fcitx::InputContext* ic, uint64_t now) {
+        auto& state = *ic->propertyFor(&factory_);
+        if (state.terminalProbe.known() || !probeCandidate(ic) ||
+            !(ic->capabilityFlags() & fcitx::CapabilityFlag::SurroundingText) ||
+            !ic->surroundingText().isValid() || !state.terminalProbe.silent(now)) return false;
+        state.terminalProbe.declareSilentTerminal();
+        state.composition.clear();
+        clearDirect(state);
+        diagnose(ic, "terminal:detected", "xterm-silent");
+        seedTerminalRepair(ic);
+        return true;
+    }
+    void armSilentProbe(fcitx::InputContext* ic) {
+        auto& state = *ic->propertyFor(&factory_);
+        const auto deadline = state.terminalProbe.silentDeadline();
+        if (!deadline) return;
+        if (!state.silentProbeTimer) {
+            state.silentProbeTimer = instance_->eventLoop().addTimeEvent(CLOCK_MONOTONIC, deadline, 1000,
+                [this, weak = ic->watch()](fcitx::EventSourceTime* source, uint64_t) {
+                    source->setEnabled(false);
+                    auto* context = weak.get();
+                    if (!context) return true;
+                    auto& held = *context->propertyFor(&factory_);
+                    // Not while a key is down: the repair waits for a free key anyway.
+                    if (!trySilentTerminal(context, fcitx::now(CLOCK_MONOTONIC)) &&
+                        !held.terminalProbe.known() && held.terminalProbe.silentDeadline() &&
+                        held.terminalProbe.silentDeadline() > fcitx::now(CLOCK_MONOTONIC)) armSilentProbe(context);
+                    return true;
+                });
+        }
+        state.silentProbeTimer->setTime(deadline);
+        state.silentProbeTimer->setOneShot();
+    }
+
     // alpha.14: the verdict can only come at the first echoed Space/capital, so
     // the words typed before it went to the PTY raw ("ddoocj lap"). The probe
     // knows exactly which plain keys those were. Replay them through the engine
@@ -1617,7 +1675,12 @@ private:
         // still down (_keyDownSeen clears only on keyup); a one-character commit
         // goes through the synthesized keypress and survives. Auto-repeat counts
         // as held.
-        const bool otherHeld = repeat || std::any_of(state.heldKeys.begin(), state.heldKeys.end(),
+        // A drainer commit is not tied to a key: Chromium synthesizes a keydown
+        // for it and no keyup, so xterm's _keyDownSeen stays set until the next
+        // real key release, and a multi-character commit before that is
+        // dropped (kitty trace 2026-12-10: gox lost DEL+õ 3 ms after the
+        // first-word repair). Until then the edit goes one character at a time.
+        const bool otherHeld = repeat || state.terminalStepUnreleased || std::any_of(state.heldKeys.begin(), state.heldKeys.end(),
             [&](int held) { return held != event.rawKey().code(); });
         // Rollover left raw keys in the shell (terminalWord) that differ from
         // what the engine wants there (terminalCarry + composition). The next
@@ -1813,9 +1876,11 @@ private:
                 state.plainCommit = !state.terminalWord.empty();
             }
         } else state.terminalWord = openkey::utf8(next);
+        state.terminalAwaitReport = true; // cleared by the textarea's report of this commit
         state.emitting = true;
         ic->commitString(openkey::utf8(std::u32string(1, payload[0])));
         state.emitting = false;
+        if (state.heldKeys.empty()) state.terminalStepUnreleased = true;
         return true;
     }
     // Each remaining character is its own commit 1 ms apart, including while a
@@ -1823,6 +1888,12 @@ private:
     // it during the chord. Enter/Tab pressed mid-repair is sent when the word
     // matches, not by abandoning the letters already deleted.
     static constexpr uint64_t kTerminalRepairUs = 1000;
+    // Mutter applies only the last commit of one dispatch (defer_done): two
+    // drainer characters 1 ms apart were merged on a busy desktop and lost
+    // (QA 2026-12-10: ddang go -> đggõ). Each commit lands in the xterm
+    // textarea and is reported; the next character waits for that report,
+    // or for this fallback when none comes.
+    static constexpr uint64_t kTerminalReportWaitUs = 25000;
     void repairTerminalIdle(fcitx::InputContext* ic) {
         if (!stepTerminalRepair(ic)) return;
         scheduleTerminalRepair(ic);
@@ -1853,7 +1924,8 @@ private:
                     return true;
                 });
         }
-        state.terminalRepairTimer->setTime(fcitx::now(CLOCK_MONOTONIC) + kTerminalRepairUs);
+        state.terminalRepairTimer->setTime(fcitx::now(CLOCK_MONOTONIC) +
+            (state.terminalAwaitReport ? kTerminalReportWaitUs : kTerminalRepairUs));
         state.terminalRepairTimer->setOneShot();
     }
 
@@ -3147,6 +3219,7 @@ private:
         state.terminalReopen.reset();
         state.terminalPending = 0;
         if (state.terminalRepairTimer) state.terminalRepairTimer->setEnabled(false);
+        state.terminalAwaitReport = false;
         state.preeditDrifted = false;
         state.repairNativePrime = false;
         state.nativePrimeChar = 0;

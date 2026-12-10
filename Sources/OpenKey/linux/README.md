@@ -308,6 +308,32 @@ Yêu cầu phía VS Code/Cursor (người dùng tự đổi): `editor.accessibil
 Riêng Cursor không đọc `editor.editContext`; xem mục "Cursor — bật EditContext cho editor" bên dưới.
 Giới hạn tty (canonical, `IUTF8`, `VERASE=^?`) như alpha.7 vẫn áp dụng.
 
+## Kitty keyboard protocol — Claude Code trong terminal VS Code
+
+VS Code 1.150 bật sẵn `terminal.integrated.enableKittyKeyboardProtocol`, và TUI
+như Claude Code yêu cầu chế độ này (`CSI > 1 u`). Khi đó xterm.js 6.1 xử lý
+**mọi** phím ở keydown (cả Space, chữ hoa) rồi hủy sự kiện: textarea không bao
+giờ đổi, không có báo cáo surrounding nào sau phím native, nên bằng chứng echo
+của `TerminalProbe` không bao giờ có. Trước bản sửa, mọi từ đi thô
+(`ddang gox tieengs vieejt`, đo bằng ydotool 2026-12-10).
+
+- Bằng chứng im lặng (`TerminalProbe::silent`): kể từ báo cáo hoặc lần void gần
+  nhất, các phím plain đi native có ít nhất một Space, và sau Space đó
+  `kSilentUs` (150 ms) vẫn không có báo cáo. Editor báo cáo Space trong vài ms.
+  Chỉ áp dụng cho ngữ cảnh VS Code/Cursor có `SurroundingText` và đã từng báo cáo.
+- Kiểm tra ở mỗi phím và bằng timer đúng hạn, nên gõ nhanh không cần dừng tay.
+  Các từ đã đi thô trong cửa sổ im lặng được sửa như kết luận echo
+  (`seedTerminalRepair`). Enter mở lại cửa sổ (ở đầu từ).
+- Commit một ký tự của drainer không gắn với phím nào: Chromium tổng hợp keydown
+  mà không có keyup, nên `_keyDownSeen` của xterm giữ đến lần nhả phím thật kế
+  tiếp và commit nhiều ký tự trước đó bị bỏ (`gox` mất `DEL+õ` 3 ms sau khi sửa
+  từ đầu). Sau commit drainer, phím tiếp theo coi như còn phím giữ
+  (`terminalStepUnreleased`) đến khi có phím được nhả.
+- Drainer đi theo báo cáo: mỗi commit một ký tự nằm lại trong textarea và được
+  báo cáo; ký tự sau chờ báo cáo đó (`terminalAwaitReport`, dự phòng
+  `kTerminalReportWaitUs` = 25 ms). Commit cách nhau 1 ms bị Mutter gộp trong một
+  dispatch (chỉ giữ cái cuối) khi máy bận.
+
 ## Beta.2~alpha.10 — gõ nhanh (rollover) trong terminal VS Code/Cursor
 
 Addon 0.2.54. Alpha.9 bỏ cả từ (gõ thô) khi phím mới được nhấn trong lúc phím

@@ -1,4 +1,5 @@
 #include "DirectInput.h"
+#include "TerminalProbe.h"
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/log.h>
 #include <fcitx/addonfactory.h>
@@ -10,6 +11,7 @@
 #include <fcitx/instance.h>
 #include <fcitx-config/iniparser.h>
 #include <dlfcn.h>
+#include <unistd.h>
 #include <systemd/sd-event.h>
 #include <algorithm>
 #include <cstdlib>
@@ -55,7 +57,17 @@ public:
     // the textarea; deleteSurroundingText edits only the textarea. While a key
     // is held (`xtermHeld`) a multi-character commit is dropped by xterm's
     // keydown/keypress dedupe. `screenReader` also echoes native letters.
-    bool xterm = false, xtermHeld = false, screenReader = false;
+    // `kitty`: the TUI enabled the kitty keyboard protocol (CSI > 1 u, e.g.
+    // Claude Code). xterm.js then cancels every key in keydown, Space and
+    // capitals too: the textarea never changes on a native key (VS Code 1.150,
+    // xterm.js 6.1, traced 2026-12-10). IM commits still land in it.
+    bool xterm = false, xtermHeld = false, screenReader = false, kitty = false;
+    // Chromium synthesizes a keydown, and no keyup, for a one-character IM
+    // commit. xterm's _keyDownSeen then stays set until a real key release,
+    // and a multi-character commit before it is dropped (kitty trace
+    // 2026-12-10: the drainer's last character, then gox's DEL+õ, lost).
+    // A commit made while a real key is down is cleared by that key's release.
+    bool synthesizedKeySticks = false, synthesizedSeen = false;
     std::u32string textarea;
     unsigned terminalDels = 0, droppedMulti = 0;
     bool holdSurrounding = false;
@@ -217,7 +229,7 @@ public:
             if (ch < 32 || ch >= 127) return;
             document.insert(cursor++, 1, ch);
             anchor = cursor;
-            if (screenReader || ch == U' ' || (ch >= U'A' && ch <= U'Z')) { textarea.push_back(ch); report(); }
+            if (!kitty && (screenReader || ch == U' ' || (ch >= U'A' && ch <= U'Z'))) { textarea.push_back(ch); report(); }
         }
     }
     void rawImpl(const fcitx::Key& key) {
@@ -278,6 +290,8 @@ private:
         const auto value = openkey::codepoints(text);
         if (xterm) {
             if (xtermHeld && value.size() > 1) { ++droppedMulti; return; }
+            if (synthesizedKeySticks && synthesizedSeen && value.size() > 1) { ++droppedMulti; return; }
+            if (value.size() == 1) synthesizedSeen = true;
             for (const auto ch : value) {
                 if (ch == U'\x7f') {
                     ++terminalDels;
@@ -418,6 +432,7 @@ bool press(fcitx::InputMethodEngine& addon, const fcitx::InputMethodEntry& entry
            Editor& editor, fcitx::Key key, bool release = false) {
     fcitx::KeyEvent event(&editor, key, release);
     addon.keyEvent(entry, event);
+    if (release) editor.synthesizedSeen = false; // xterm _keyUp
     if (!event.accepted() && !editor.dropUnaccepted) {
         if (editor.nativeLag && !release && !key.isModifier()) editor.lagging.push_back(key);
         else editor.raw(key, release);
@@ -583,6 +598,72 @@ int main(int argc, char** args) {
         activate(*addon, telex, *terminal);
         typeKeys(*terminal, " ddaay");
         if (terminal->text() != "tiếng việt\nđây ddaay") throw std::runtime_error("Focus change forgets the detection: [" + terminal->text() + "]");
+    }
+    {
+        // Kitty keyboard protocol (Claude Code in the VS Code terminal): no
+        // native key ever reaches the textarea, so only silence proves the
+        // terminal. Detected at the first key typed kSilentUs after a Space;
+        // the raw words before it are repaired like an echo verdict.
+        const auto pump = [&](uint64_t usec) {
+            const auto start = fcitx::now(CLOCK_MONOTONIC);
+            while (fcitx::now(CLOCK_MONOTONIC) < start + usec)
+                if (sd_event_run(static_cast<sd_event*>(instance.eventLoop().nativeHandle()), 5000) < 0) break;
+        };
+        const auto slowType = [&](Editor& editor, const std::string& value) {
+            for (unsigned char ch : value) {
+                tap(editor, fcitx::Key(fcitx::Key::keySymFromUnicode(ch)));
+                pump(ch == ' ' ? openkey::TerminalProbe::kSilentUs + 20000 : 3000);
+            }
+        };
+        auto kitty = xtermFixture("code");
+        kitty->kitty = true;
+        slowType(*kitty, "ddang gox tieengs vieejt");
+        if (kitty->text() != "đang gõ tiếng việt") throw std::runtime_error("Kitty terminal: [" + kitty->text() + "]");
+        require(kitty->deletions == 0 && kitty->synthesized == 0, "Kitty terminal edits only through commits");
+        // Enter restarts the silent window; detection stays for the focus session.
+        tap(*kitty, fcitx::Key(FcitxKey_Return));
+        slowType(*kitty, "ddaay laf");
+        if (kitty->text() != "đang gõ tiếng việt\nđây là") throw std::runtime_error("Kitty after Enter: [" + kitty->text() + "]");
+        // After a new focus, Enter before the first word: still recognized.
+        auto fresh = xtermFixture("code");
+        fresh->kitty = true;
+        tap(*fresh, fcitx::Key(FcitxKey_Return));
+        slowType(*fresh, "tieengs vieejt");
+        if (fresh->text() != "\ntiếng việt") throw std::runtime_error("Kitty after first Enter: [" + fresh->text() + "]");
+        // Fast typing: until the deadline words stay raw (never guessed); the
+        // deadline timer then proves the terminal with no pause in typing, and
+        // the raw words are repaired.
+        auto fast = xtermFixture("code");
+        fast->kitty = true;
+        typeKeys(*fast, "ddaay laf");
+        require(fast->text() == "ddaay laf", "Kitty terminal before the silence proof stays raw");
+        pump(openkey::TerminalProbe::kSilentUs + 30000);
+        typeKeys(*fast, " tieengs");
+        pump(20000);
+        if (fast->text() != "đây là tiếng") throw std::runtime_error("Kitty fast typing: [" + fast->text() + "]");
+        // A tone key right after the first-word repair's last one-character
+        // commit: its DEL+mark must not be one multi-character commit.
+        auto chained = xtermFixture("code");
+        chained->kitty = true;
+        chained->synthesizedKeySticks = true;
+        typeKeys(*chained, "ddang go");
+        for (int i = 0; i < 400 && chained->text() != "đang go"; ++i) pump(500);
+        require(chained->text() == "đang go", "Kitty first-word repair completes");
+        tap(*chained, fcitx::Key(FcitxKey_x));
+        pump(30000);
+        typeKeys(*chained, " tieengs");
+        pump(30000);
+        if (chained->text() != "đang gõ tiếng") throw std::runtime_error("Kitty mark after repair: [" + chained->text() + "]");
+        // An editor reports every native key: the silent proof never holds.
+        auto editor = std::make_unique<Editor>(instance.inputContextManager(), "code");
+        editor->frontendName = "ibus";
+        editor->notify({"", 0, 0});
+        activate(*addon, telex, *editor);
+        typeKeys(*editor, "ddaay laf");
+        pump(openkey::TerminalProbe::kSilentUs + 30000);
+        typeKeys(*editor, " vieejt");
+        pump(20000);
+        require(editor->terminalDels == 0, "An echoing editor is never taken for a silent terminal");
     }
     {
         // The first line of a fresh terminal, in the real failing order.
