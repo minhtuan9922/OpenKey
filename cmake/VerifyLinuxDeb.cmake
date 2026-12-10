@@ -42,7 +42,7 @@ foreach(script preinst postinst prerm postrm)
     endif()
 endforeach()
 set(prefix "${EXTRACT_DIR}/root/usr")
-foreach(expected "${LIBDIR}/fcitx5/openkey.so"
+set(expected_payload "${LIBDIR}/fcitx5/openkey.so"
         share/fcitx5/addon/openkey.conf
         share/fcitx5/inputmethod/openkey.conf
         share/doc/fcitx5-openkey/copyright
@@ -51,13 +51,15 @@ foreach(expected "${LIBDIR}/fcitx5/openkey.so"
         share/doc/fcitx5-openkey/COMMIT_ONLY.md
         share/doc/fcitx5-openkey/NATIVE_DIRECT.md
         share/doc/fcitx5-openkey/FEATURES.md)
+foreach(expected IN LISTS expected_payload)
     if(NOT EXISTS "${prefix}/${expected}")
         message(FATAL_ERROR "Package is missing ${expected}")
     endif()
 endforeach()
 file(GLOB_RECURSE packaged_files LIST_DIRECTORIES false RELATIVE "${EXTRACT_DIR}/root" "${EXTRACT_DIR}/root/*")
 list(LENGTH packaged_files file_count)
-if(NOT file_count EQUAL 12)
+list(LENGTH expected_payload expected_count)
+if(NOT file_count EQUAL expected_count)
     message(FATAL_ERROR "Unexpected package payload (${file_count} files): ${packaged_files}")
 endif()
 

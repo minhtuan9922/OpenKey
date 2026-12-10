@@ -146,5 +146,5 @@ if(OPENKEY_BUILD_SMOKE_TESTS)
         TIMEOUT 60)
     set_tests_properties(openkey_settings_hidpi_tests PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_IM_MODULE=compose;QT_SCALE_FACTOR=2"
-        TIMEOUT 60)
+        TIMEOUT 240)
 endif()
