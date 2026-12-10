@@ -333,6 +333,7 @@ của `TerminalProbe` không bao giờ có. Trước bản sửa, mọi từ đi
   báo cáo; ký tự sau chờ báo cáo đó (`terminalAwaitReport`, dự phòng
   `kTerminalReportWaitUs` = 25 ms). Commit cách nhau 1 ms bị Mutter gộp trong một
   dispatch (chỉ giữ cái cuối) khi máy bận.
+- `TerminalDeleteFix` mặc định bật từ alpha.17.
 
 ## Beta.2~alpha.10 — gõ nhanh (rollover) trong terminal VS Code/Cursor
 

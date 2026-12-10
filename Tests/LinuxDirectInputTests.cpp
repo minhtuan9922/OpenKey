@@ -506,6 +506,7 @@ int main(int argc, char** args) {
     require(!inspected.requiresFreshUpdate(), "Clearing tracker must clear notification requirement");
     // Also isolate manual/debugger runs, not just the CTest invocation.
     const auto stateDirectory = std::filesystem::absolute(args[1]).parent_path() / "direct-test-state";
+    std::filesystem::remove_all(stateDirectory); // defaults are checked: no config left by an earlier run
     for (const auto& [variable, directory] : {
             std::pair{"XDG_CONFIG_HOME", "config"}, std::pair{"XDG_DATA_HOME", "data"},
             std::pair{"XDG_CACHE_HOME", "cache"}}) {
@@ -523,6 +524,15 @@ int main(int argc, char** args) {
     std::unique_ptr<fcitx::AddonInstance> owned(factory()->create(&instance.addonManager()));
     auto* addon = dynamic_cast<fcitx::InputMethodEngine*>(owned.get());
     require(addon, "Engine missing");
+    {
+        // Terminal typing works out of the box: TerminalDeleteFix defaults to on.
+        const auto* defaults = addon->getConfig();
+        require(defaults, "Addon configuration missing");
+        fcitx::RawConfig raw;
+        defaults->save(raw);
+        const auto* value = raw.valueByPath("TerminalDeleteFix");
+        require(value && *value == "True", "TerminalDeleteFix must default to on");
+    }
     fcitx::InputMethodEntry telex("openkey-telex", "Telex", "vi", "openkey");
     fcitx::InputMethodEntry vni("openkey-vni", "VNI", "vi", "openkey");
     for (const auto* name : {"openkey-simple-telex1", "openkey-simple-telex2"}) {
@@ -573,10 +583,10 @@ int main(int argc, char** args) {
             const std::string expected = enabled ? "ls đây là tiếng việt" : "ls ddaay laf tieengs vieetj";
             if (terminal->text() != expected)
                 std::cerr << "Terminal fixture enabled=" << enabled << " app=" << program << " actual=[" << terminal->text() << "]\n";
-            require(terminal->text() == expected, "TerminalDeleteFix opt-in: PTY receives exact Vietnamese after detection");
+            require(terminal->text() == expected, "TerminalDeleteFix: PTY receives exact Vietnamese after detection");
             require(terminal->deletions == 0 && terminal->synthesized == 0 && terminal->nonemptyPreedits == 0,
                 "Terminal correction must use only commits, never preedit/delete/forward");
-            require(enabled ? terminal->terminalDels > 0 : terminal->terminalDels == 0, "Terminal DEL must remain opt-in");
+            require(enabled ? terminal->terminalDels > 0 : terminal->terminalDels == 0, "Terminal DEL follows TerminalDeleteFix");
         }
     }
     terminalOption(true);

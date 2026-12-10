@@ -87,7 +87,8 @@ const char* styleName(InputStyle style) {
 FCITX_CONFIGURATION(InputConfig,
     fcitx::Option<InputType> inputType{this, "InputType", "Kiểu gõ / Typing method", InputType::Telex};
     fcitx::Option<InputStyle> style{this, "InputStyle", "Chế độ gõ / Input style", InputStyle::Preedit};
-    fcitx::Option<bool> terminalDeleteFix{this, "TerminalDeleteFix", "Gõ dấu trong terminal (VS Code/Cursor, Ptyxis/GNOME Terminal) bằng DEL (thử nghiệm)", false};
+    // On by default since beta.2~alpha.17: without it every terminal word stays raw.
+    fcitx::Option<bool> terminalDeleteFix{this, "TerminalDeleteFix", "Gõ dấu trong terminal (VS Code/Cursor, Ptyxis/GNOME Terminal) bằng DEL", true};
     fcitx::Option<bool> diagnostics{this, "DirectDiagnostics", "Direct diagnostics (no text content)", false};
     fcitx::Option<bool> rememberApplication{this, "RememberInputMethodPerApplication", "Ghi nhớ bộ gõ theo ứng dụng", false};
     fcitx::Option<bool> gnomeIdentity{this, "UseGnomeApplicationIdentity", "Nhận diện ứng dụng qua extension GNOME", false};
@@ -1453,7 +1454,7 @@ private:
     // TerminalProbe. Identity alone is not enough: the probe must also see the
     // xterm.js textarea pattern. A recognized terminal is never edited by
     // NativeDirect (its textarea is a mirror, not the PTY): keys stay raw
-    // unless the opt-in TerminalDeleteFix types through DEL commits.
+    // unless TerminalDeleteFix (on by default) types through DEL commits.
     bool terminalCandidate(fcitx::InputContext* ic) const {
         return *config_.terminalDeleteFix && probeCandidate(ic);
     }
