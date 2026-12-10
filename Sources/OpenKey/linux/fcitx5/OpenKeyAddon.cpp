@@ -687,7 +687,7 @@ public:
         // only after persistence succeeds; never switch the active method here.
         ApplicationMemoryConfig saved;
         saved.entries.setValue(next.encode());
-        if (!fcitx::safeSaveAsIni(saved, "conf/openkey-app-memory.conf")) return;
+        if (!persistApplicationMemory(saved)) return;
         applicationMemory_ = std::move(next);
     }
     void setConfig(const fcitx::RawConfig& raw) override {
@@ -2917,10 +2917,19 @@ private:
         lastMemoryContext_ = ic;
         lastMemoryKey_ = memoryProgram(ic);
     }
+    // Fcitx 5.1.x (Ubuntu 24.04) reports safeSave success before the temp file
+    // is renamed into place and ignores a failed rename, so confirm by reading
+    // the file back before treating the memory as persisted.
+    static bool persistApplicationMemory(const ApplicationMemoryConfig& saved) {
+        if (!fcitx::safeSaveAsIni(saved, "conf/openkey-app-memory.conf")) return false;
+        ApplicationMemoryConfig written;
+        fcitx::readAsIni(written, "conf/openkey-app-memory.conf");
+        return *written.entries == *saved.entries;
+    }
     void saveApplicationMemory() {
         ApplicationMemoryConfig saved;
         saved.entries.setValue(applicationMemory_.encode());
-        if (!fcitx::safeSaveAsIni(saved, "conf/openkey-app-memory.conf"))
+        if (!persistApplicationMemory(saved))
             FCITX_WARN() << "OpenKey could not save application input method memory";
     }
     // Opening a panel menu can focus the application out first. Attribute the

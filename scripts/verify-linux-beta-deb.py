@@ -20,7 +20,7 @@ def main():
     assert run('dpkg-deb', '-f', str(deb), 'Version').strip() == '3.1.0~beta.2~alpha.17-1'
     deps = run('dpkg-deb', '-f', str(deb), 'Depends')
     for name in ('fcitx5', 'fcitx5-module-dbus', 'fcitx5-frontend-gtk3', 'fcitx5-frontend-qt6',
-                 'qml6-module-qtquick-dialogs', 'libqt6core6', 'libsystemd0', 'python3'):
+                 'qml6-module-qtquick-dialogs', 'qml6-module-qt-labs-folderlistmodel', 'libqt6core6', 'libsystemd0', 'python3'):
         assert name in deps, name
     for field in ('Conflicts', 'Replaces'):
         value = run('dpkg-deb', '-f', str(deb), field)
