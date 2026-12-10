@@ -126,6 +126,9 @@ jobs:
 
       - name: Package and verify standalone UI DEB
         run: |
+          # The runner image adds a dpkg status-logger hook; the lifecycle
+          # check refuses host hooks, so disable it on this throwaway VM.
+          sudo sed -i -E 's/^[[:space:]]*status-logger/#&/' /etc/dpkg/dpkg.cfg /etc/dpkg/dpkg.cfg.d/*
           cpack --config build/linux-ui/CPackConfig.cmake
           cmake --build build/linux-ui --target verify_linux_ui_deb
           cmake --build build/linux-ui --target verify_linux_ui_deb_lifecycle
