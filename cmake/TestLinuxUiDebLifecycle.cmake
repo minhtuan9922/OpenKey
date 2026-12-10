@@ -70,7 +70,9 @@ foreach(config IN LISTS lifecycle_configs)
         if(line STREQUAL "no-debsig" OR line MATCHES "^log([ \t]+|[ \t]*=[ \t]*)[^ \t=].*$")
             continue()
         endif()
-        message(FATAL_ERROR "Unsafe or unknown active dpkg configuration directive; contents withheld")
+        # Name only the directive keyword; its value stays withheld.
+        string(REGEX MATCH "^[A-Za-z0-9-]+" directive "${line}")
+        message(FATAL_ERROR "Unsafe or unknown active dpkg configuration directive '${directive}'; value withheld")
     endforeach()
 endforeach()
 
