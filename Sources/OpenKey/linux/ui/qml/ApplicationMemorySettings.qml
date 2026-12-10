@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Templates as T
 
 Pane {
     id: card
@@ -291,7 +292,7 @@ Pane {
         }
         Dialog {
             id: clearDialog; objectName: "clearApplicationMemoryDialog"
-            parent: Overlay.overlay
+            parent: T.Overlay.overlay
             anchors.centerIn: parent
             modal: true; title: "Xóa tất cả bộ gõ đã nhớ?"
             standardButtons: Dialog.Cancel | Dialog.Ok

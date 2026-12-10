@@ -6,7 +6,7 @@
   "publisher": "openkey-local",
   "license": "GPL-3.0-only",
   "private": true,
-  "overrides": { "@vscode/vsce": { "minimatch": "^11.0.1" } },
+  "overrides": { "@vscode/vsce": { "minimatch": "^11.0.12" } },
   "engines": {
     "vscode": "^1.100.0"
   },
@@ -20,7 +20,7 @@
   "scripts": {
     "build": "tsc",
     "test": "npm run build && node --test dist/*.test.js",
-      "package": "npm test && vsce package --no-dependencies --allow-missing-repository --out openkey-terminal-english-0.1.0.vsix"
+      "package": "npm test && vsce package --no-dependencies --allow-missing-repository --no-rewrite-relative-links --out openkey-terminal-english-0.1.0.vsix"
   },
   "contributes": {
     "commands": [
