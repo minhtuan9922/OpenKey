@@ -115,7 +115,7 @@ Pane {
         }
         Label {
             Layout.fillWidth: true
-            text: "Chọn chế độ rồi nhấn Áp dụng khi đã gõ xong từ. Telex/VNI dùng chung thiết lập.\n\nNativeDirect (thử nghiệm): chữ hiện ngay, không ô nổi. Chỉ sửa dấu khi ứng dụng xác nhận đúng nội dung và con trỏ. Thiếu hỗ trợ hoặc chậm xác nhận thì phần còn lại của từ giữ nguyên phím gõ; thử lại từ tiếp theo sau Space. Terminal có cờ nhận diện rõ ràng giữ phím nguyên dạng. Chưa nghiệm thu desktop.\n\nCommitOnly: xem từ đang gõ trong bảng bộ gõ; kết thúc từ mới gửi vào ứng dụng. Gợi ý code không nhận chữ trong lúc soạn. Direct có thể fallback Preedit tùy ứng dụng."
+            text: "Chọn chế độ rồi nhấn Áp dụng khi đã gõ xong từ. Telex/VNI dùng chung thiết lập.\n\nNativeDirect (thử nghiệm): chữ hiện ngay, không ô nổi. Chỉ sửa dấu khi ứng dụng xác nhận đúng nội dung và con trỏ. Thiếu hỗ trợ hoặc chậm xác nhận thì phần còn lại của từ giữ nguyên phím gõ; thử lại từ tiếp theo sau Space. Terminal VS Code/Cursor và Ptyxis/GNOME Terminal sửa dấu bằng DEL (TerminalDeleteFix trong fcitx5-configtool, mặc định bật). Chưa nghiệm thu desktop.\n\nCommitOnly: xem từ đang gõ trong bảng bộ gõ; kết thúc từ mới gửi vào ứng dụng. Gợi ý code không nhận chữ trong lúc soạn. Direct có thể fallback Preedit tùy ứng dụng."
             wrapMode: Text.Wrap
             color: card.uiPalette.muted
             font.pixelSize: card.uiPalette.smallSize

@@ -611,3 +611,52 @@ Alpha.15 (cần `TerminalDeleteFix=True`, như terminal VS Code/Cursor):
 Giới hạn tty như alpha.7: canonical, `IUTF8`, `VERASE=^?`. Readline của bash
 xóa một ký tự cho mỗi DEL. Ô mật khẩu trong terminal (sudo) không có cờ password,
 nên hãy chuyển sang tiếng Anh trước khi gõ mật khẩu.
+
+## Beta.2~alpha.16 — Claude Code trong terminal VS Code (kitty keyboard protocol)
+
+Addon 0.2.60. Triệu chứng (alpha.15): chạy Claude Code trong terminal VS Code
+thì không gõ được tiếng Việt: `ddang gox tieengs vieejt` ra nguyên văn. Terminal
+bash thường vẫn gõ được.
+
+Nguyên nhân: VS Code 1.150 bật sẵn `terminal.integrated.enableKittyKeyboardProtocol`,
+và Claude Code bật chế độ này (`CSI > 1 u`). xterm.js 6.1 khi đó xử lý mọi phím ở
+keydown, kể cả Space và chữ hoa, nên textarea không đổi và không có báo cáo
+surrounding nào. `TerminalProbe` chờ Space/chữ hoa được echo nên không bao giờ
+nhận ra terminal; log chỉ có `awaiting-surrounding-text`.
+
+Alpha.16 (cần `TerminalDeleteFix=True`):
+
+- Nhận diện bằng im lặng: phím plain đi native có Space, và 150 ms sau Space đó
+  không có báo cáo nào (`terminal:detected … xterm-silent`). Kiểm tra ở mỗi phím
+  và bằng timer, nên gõ nhanh không cần dừng. Các từ đã thô được sửa lại.
+- Sau commit một ký tự của drainer, phím tiếp theo đi từng ký tự cho tới khi có
+  phím được nhả: Chromium tổng hợp keydown không kèm keyup cho commit đó, và
+  xterm bỏ commit nhiều ký tự trong lúc ấy (`gox` ra `go` ở dòng đầu).
+- Gồm cả hai bản sửa rollover cho terminal VS Code sau alpha.15
+  (`154cea7`, `d592112`).
+
+Kiểm chứng bằng ydotool (2026-12-10), terminal VS Code, chương trình raw-mode bật
+`CSI > 1 u`: `đang gõ tiếng việt` (dòng đầu sau focus), `người đăng học tiếng
+việt không thể gõ được`, gõ 12 ms/phím và gõ đè phím đều đúng.
+
+## Beta.2~alpha.17 — bật mặc định và kiểm thử desktop tự động
+
+Addon 0.2.61.
+
+- `TerminalDeleteFix` mặc định **bật** (nhãn bỏ "thử nghiệm"): người dùng mới gõ
+  được trong terminal VS Code/Cursor và Ptyxis/GNOME Terminal mà không cần bật
+  tay. Fcitx5 ghi mọi tùy chọn vào `~/.config/fcitx5/conf/openkey.conf`, nên tài
+  khoản đã lưu `TerminalDeleteFix=False` vẫn giữ giá trị đó; bật lại trong
+  `fcitx5-configtool` nếu cần.
+- Drainer chờ báo cáo: mỗi ký tự sửa từng bước nằm lại trong textarea xterm và
+  được báo cáo; ký tự tiếp theo đi sau báo cáo đó (dự phòng 25 ms). Trước đây
+  các commit cách nhau 1 ms, Mutter gộp chúng trong một dispatch và chỉ giữ cái
+  cuối (`ddang go` → `đggõ`, `tieengs` gõ đè → `tiêếng` khi máy bận).
+- `scripts/linux-desktop-qa/qa.py`: nghiệm thu tự động bằng ydotool trên GNOME
+  Text Editor, LibreOffice Writer, Chrome, Firefox, VS Code (editor, terminal
+  thường và kitty) và Ptyxis. Kết quả: [qa-results/linux-desktop-2026-12-10.md](qa-results/linux-desktop-2026-12-10.md).
+
+VS Code với `editor.accessibilitySupport` khác `off` khi có
+`force-renderer-accessibility` trong `~/.vscode/argv.json` bật screen reader
+mode của xterm: terminal ra chữ không dấu (`dang go tieng viet`). Giới hạn này
+đã ghi từ alpha.9; đặt `editor.accessibilitySupport` là `off`.

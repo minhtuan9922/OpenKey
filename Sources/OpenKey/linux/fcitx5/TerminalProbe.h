@@ -1,6 +1,7 @@
 #pragma once
 #include "DirectInput.h"
 #include <algorithm>
+#include <cstdint>
 #include <cctype>
 #include <optional>
 #include <string>
@@ -59,9 +60,24 @@ inline bool vteTerminalApplication(std::string id) {
 // appended text (tieengs -> tieêngếng).
 // Navigation, Backspace, shortcuts or IM edits void the window. The verdict is
 // sticky for the focus session; reset() on focus in/out.
+//
+// Kitty keyboard protocol (VS Code 1.150 terminal.integrated.
+// enableKittyKeyboardProtocol, on by default; requested by TUIs such as Claude
+// Code with CSI > 1 u): xterm.js handles EVERY key in keydown, Space and
+// capitals included, and cancels it, so the textarea never changes and no
+// report ever follows a native key (traced 2026-12-10, xterm.js 6.1). The
+// echo proof above can never be made there. The silent proof: plain keys,
+// a Space among them, went natively since the last report (or the last void)
+// and no report came for kSilentUs after that Space. Any editor reports a
+// typed Space within milliseconds. The caller checks it on the next key and
+// only for a context that advertises SurroundingText and has reported before.
 class TerminalProbe {
 public:
-    void reset() { terminal_ = editor_ = false; base_.reset(); typed_.clear(); voided_ = false; verdictKeys_.clear(); verdictAtWordStart_ = false; }
+    static constexpr uint64_t kSilentUs = 150000;
+    void reset() {
+        terminal_ = editor_ = false; base_.reset(); typed_.clear(); voided_ = false; verdictKeys_.clear();
+        verdictAtWordStart_ = false; silentTyped_.clear(); silentSpaceUs_ = 0; silentAtWordStart_ = false;
+    }
     bool terminal() const { return terminal_; }
     bool editor() const { return editor_; }
     bool known() const { return terminal_ || editor_; }
@@ -74,16 +90,43 @@ public:
     // Baseline before any report in this focus session: the cache at the first key.
     void prime(const std::optional<Snapshot>& snapshot) {
         if (terminal_ || base_ || voided_ || !typed_.empty()) return;
-        if (atEnd(snapshot)) base_ = snapshot;
+        if (atEnd(snapshot)) {
+            base_ = snapshot;
+            if (silentTyped_.empty()) silentAtWordStart_ = startsWord(*snapshot);
+        }
     }
-    // A key the client received natively.
-    void nativeKey(char32_t ch) {
-        if (terminal_ || voided_) return;
-        if (!plain(ch) || typed_.size() >= 256) { invalidate(); return; }
+    // A key the client received natively. `nowUs`: CLOCK_MONOTONIC, for the silent proof.
+    void nativeKey(char32_t ch, uint64_t nowUs = 0) {
+        if (terminal_) return;
+        if (!plain(ch) || silentTyped_.size() >= 256) { invalidate(); return; }
+        silentTyped_.push_back(ch);
+        if (ch == U' ' && !silentSpaceUs_) silentSpaceUs_ = nowUs;
+        if (voided_) return;
+        if (typed_.size() >= 256) { invalidate(); return; }
         typed_.push_back(ch);
     }
     // A non-text key, a shortcut or an IM edit: the next report is not comparable.
-    void invalidate() { if (!terminal_) { voided_ = true; typed_.clear(); } }
+    // The silent window restarts after it; Enter (`lineEnds`) starts a word.
+    void invalidate(bool lineEnds = false) {
+        if (terminal_) return;
+        voided_ = true; typed_.clear();
+        silentTyped_.clear(); silentSpaceUs_ = 0; silentAtWordStart_ = lineEnds;
+    }
+    // The silent proof (see the class comment). Caller: on a key, before handling it.
+    bool silent(uint64_t nowUs) const {
+        return !terminal_ && !editor_ && silentSpaceUs_ && nowUs >= silentSpaceUs_ + kSilentUs &&
+            silentTyped_.size() >= 2;
+    }
+    // When silent() can first hold (0: no Space in the window yet).
+    uint64_t silentDeadline() const { return silentSpaceUs_ ? silentSpaceUs_ + kSilentUs : 0; }
+    // Records the silent verdict; verdictKeys() are the keys of the silent window.
+    void declareSilentTerminal() {
+        if (terminal_) return;
+        terminal_ = true;
+        verdictKeys_ = silentTyped_;
+        verdictAtWordStart_ = silentAtWordStart_;
+        typed_.clear(); silentTyped_.clear(); silentSpaceUs_ = 0;
+    }
     // A surrounding-text report. Returns true when it establishes the verdict.
     bool observe(const std::optional<Snapshot>& snapshot) {
         if (terminal_) return false;
@@ -97,6 +140,8 @@ public:
         base_ = atEnd(snapshot) ? snapshot : std::nullopt;
         typed_.clear();
         voided_ = false;
+        silentTyped_.clear(); silentSpaceUs_ = 0;
+        silentAtWordStart_ = base_ && startsWord(*base_);
         return terminal_;
     }
     static bool matches(const Snapshot& base, const std::u32string& typed, const Snapshot& now) {
@@ -123,11 +168,16 @@ private:
     }
     static bool echoes(char32_t ch) { return ch == U' ' || (ch >= U'A' && ch <= U'Z'); }
     static bool atEnd(const Snapshot& value) { return value.cursor == value.anchor && value.cursor == value.text.size(); }
+    static bool startsWord(const Snapshot& value) { return value.text.empty() || value.text.back() == U' '; }
     static bool atEnd(const std::optional<Snapshot>& value) { return value && atEnd(*value); }
     bool terminal_ = false, editor_ = false, voided_ = false;
     std::optional<Snapshot> base_;
     std::u32string typed_, verdictKeys_;
     bool verdictAtWordStart_ = false;
+    // Silent window: native plain keys since the last report or void.
+    std::u32string silentTyped_;
+    uint64_t silentSpaceUs_ = 0; // when its first Space went natively
+    bool silentAtWordStart_ = false;
 };
 
 } // namespace openkey
