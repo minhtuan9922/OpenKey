@@ -11,6 +11,8 @@
 // Limits are UTF-16 code units: 64 Ki input, 256 Ki output. Unpaired
 // surrogates and embedded NUL are invalid (NUL can truncate UI display).
 // Every failure clears result. Whitespace-only input is a valid conversion.
+class QThreadPool;
+
 class TextConverter : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString result READ result NOTIFY changed)
@@ -29,6 +31,10 @@ public:
     Q_INVOKABLE void convertLegacy(const QString& input, const QString& source, const QString& target);
     Q_INVOKABLE void clear();
     Q_INVOKABLE void cancel();
+    // Conversions run here, never on QThreadPool::globalInstance(): Qt's
+    // raster paint engine (Qt 6.4) blends on the global pool and blocks the
+    // GUI thread on it, so a busy global pool would freeze rendering.
+    static QThreadPool* threadPool();
 signals:
     void changed();
 private:

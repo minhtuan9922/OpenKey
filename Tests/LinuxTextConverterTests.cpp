@@ -55,7 +55,7 @@ public:
     }
 private:
     struct Semaphores { QSemaphore started, release; };
-    QThreadPool* pool = QThreadPool::globalInstance();
+    QThreadPool* pool = TextConverter::threadPool();
     const int previousMaximum;
     std::shared_ptr<Semaphores> semaphores = std::make_shared<Semaphores>();
     bool released = false;
@@ -564,7 +564,7 @@ private slots:
         converter.reset();
         QVERIFY(guarded.isNull());
         auto drained = std::make_shared<QSemaphore>();
-        QThreadPool::globalInstance()->start(QRunnable::create([drained] { drained->release(); }));
+        TextConverter::threadPool()->start(QRunnable::create([drained] { drained->release(); }));
         gate.release();
         QTRY_VERIFY_WITH_TIMEOUT(drained->available() != 0, 30000);
         QCoreApplication::processEvents();

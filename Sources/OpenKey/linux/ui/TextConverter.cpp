@@ -3,6 +3,7 @@
 
 #include <iterator>
 #include <QFutureWatcher>
+#include <QThreadPool>
 #include <QtConcurrentRun>
 #include <mutex>
 
@@ -59,6 +60,10 @@ void removeMarks(QString& text, const std::atomic_bool& cancelled) {
     }
 }
 }
+
+Q_GLOBAL_STATIC(QThreadPool, conversionPool)
+
+QThreadPool* TextConverter::threadPool() { return conversionPool(); }
 
 TextConverter::TextConverter(QObject* parent, qsizetype maxInput, qsizetype maxOutput)
     : QObject(parent), maxInput_(maxInput), maxOutput_(maxOutput) {}
@@ -129,7 +134,7 @@ void TextConverter::convertInternal(const QString& input, const QString& normali
         if (!token->load()) finish(outcome.state, outcome.text);
         else emit changed(); // Preserve idle/cancelled, never republish stale text.
     });
-    watcher->setFuture(QtConcurrent::run([input, normalization, letterCase, removeVietnameseMarks, source, target, legacy, token, limit = maxOutput_]() -> Outcome {
+    watcher->setFuture(QtConcurrent::run(threadPool(), [input, normalization, letterCase, removeVietnameseMarks, source, target, legacy, token, limit = maxOutput_]() -> Outcome {
         if (token->load()) return {};
         QString output = input;
         if (legacy) {
