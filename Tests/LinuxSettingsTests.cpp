@@ -244,7 +244,7 @@ public:
 class ConversionGate {
     struct State { QSemaphore entered, release; };
     std::shared_ptr<State> state = std::make_shared<State>();
-    QThreadPool* pool = QThreadPool::globalInstance();
+    QThreadPool* pool = TextConverter::threadPool();
     int previous = pool->maxThreadCount();
     bool released = false;
 public:
