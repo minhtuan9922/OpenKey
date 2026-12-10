@@ -660,3 +660,17 @@ VS Code với `editor.accessibilitySupport` khác `off` khi có
 `force-renderer-accessibility` trong `~/.vscode/argv.json` bật screen reader
 mode của xterm: terminal ra chữ không dấu (`dang go tieng viet`). Giới hạn này
 đã ghi từ alpha.9; đặt `editor.accessibilitySupport` là `off`.
+
+## Beta.2~alpha.18 — sửa lỗi từ CI trên Ubuntu 24.04
+
+Addon 0.2.62. Không đổi hành vi gõ so với alpha.17.
+
+- Nhớ ứng dụng: sau khi lưu `conf/openkey-app-memory.conf`, addon đọc lại file
+  để xác nhận. Fcitx5 5.1.x trả `safeSave` thành công trước khi rename file tạm
+  và bỏ qua lỗi rename, nên trước đây lần ghi thất bại vẫn được coi là đã lưu.
+- Gói phụ thuộc thêm `qml6-module-qt-labs-folderlistmodel`: FileDialog bản QML
+  (Qt 6.4) cần module này, thiếu thì trang sao lưu crash.
+- Trang Cài đặt dùng `T.Overlay` (`QtQuick.Templates`): Qt 6.4 không có `Overlay`
+  trong `QtQuick.Controls.Basic`, trang Nhớ ứng dụng không load được.
+- Chuyển đổi văn bản chạy trên thread pool riêng, không tranh pool toàn cục mà
+  raster engine của Qt dùng để vẽ.
