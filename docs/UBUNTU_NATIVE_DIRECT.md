@@ -674,3 +674,30 @@ Addon 0.2.62. Không đổi hành vi gõ so với alpha.17.
   trong `QtQuick.Controls.Basic`, trang Nhớ ứng dụng không load được.
 - Chuyển đổi văn bản chạy trên thread pool riêng, không tranh pool toàn cục mà
   raster engine của Qt dùng để vẽ.
+
+## Beta.2~alpha.19 — Android Studio và IDE JetBrains
+
+Addon 0.2.63.
+
+Triệu chứng (alpha.18): trong editor của Android Studio 2026.2 (snap) gõ
+`ddang gox tieengs vieejt` ra nguyên văn.
+
+Nguyên nhân: Android Studio chạy JetBrains Runtime với toolkit Wayland gốc
+(`toolkit: sun.awt.wl.WLToolkit` trong `idea.log`), nói `zwp_text_input_v3` nhưng
+không gửi surrounding text. Log: `capabilities=18 … cause=awaiting-surrounding-capability`,
+nên NativeDirect để mọi phím đi thô. Direct cũng ra nguyên văn. Thử bằng ydotool
+trên editor (2026-12-14): Preedit và CommitOnly đều gõ đúng 4/4 (40 ms, 12 ms,
+gõ đè phím).
+
+Sửa:
+
+- Android Studio và IDE JetBrains (snap, Toolbox/tarball `jetbrains-*`, Flatpak)
+  mặc định dùng **Preedit** khi ô nhập không có SurroundingText và kiểu chung là
+  NativeDirect hoặc Direct. Ô có surrounding text vẫn theo kiểu chung.
+- "Chế độ theo ứng dụng" khớp thêm định danh GNOME (`gnome:<desktop id>`, như
+  trong Nhớ ứng dụng) khi bật nhận diện qua extension GNOME. Quy tắc được ưu tiên
+  hơn mặc định trên, ví dụ `gnome:android-studio_android-studio.desktop` →
+  `CommitOnly` để gõ không gạch chân (từ chỉ hiện trong bảng bộ gõ tới khi xong).
+- Định danh được hỏi lại khi GNOME báo đổi cửa sổ sau focus-in của ô nhập.
+  Trước đây tín hiệu `Changed` đến muộn hủy yêu cầu đang chờ, và cả phiên focus đó
+  không có định danh (ảnh hưởng cả nhận diện terminal VS Code/Ptyxis).
