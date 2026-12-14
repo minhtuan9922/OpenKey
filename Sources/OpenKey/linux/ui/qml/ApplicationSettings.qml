@@ -17,7 +17,7 @@ Pane {
         Label { text: "Chế độ theo ứng dụng"; color: card.uiPalette.text; font.pixelSize: 20; font.bold: true }
         Label {
             Layout.fillWidth: true; wrapMode: Text.Wrap; color: card.uiPalette.muted
-            text: "Khớp chính xác program ID do frontend Fcitx5 cung cấp, ví dụ gtk3-im:google-chrome. Không dùng tên cửa sổ hoặc suy đoán ứng dụng. Bridge chỉ báo gnome-shell/unknown không hỗ trợ quy tắc riêng; các ô đó tiếp tục dùng chế độ chung."
+            text: "Khớp chính xác program ID do frontend Fcitx5 cung cấp, ví dụ gtk3-im:google-chrome. Trên GNOME (program gnome-shell), dùng định danh từ extension như trong Nhớ ứng dụng, ví dụ gnome:android-studio_android-studio.desktop; cần bật nhận diện ứng dụng qua extension GNOME. Android Studio và IDE JetBrains mặc định dùng Preedit khi ô nhập không có surrounding text; quy tắc ở đây được ưu tiên hơn."
         }
         SettingsButton {
             objectName: "loadApplicationRules"

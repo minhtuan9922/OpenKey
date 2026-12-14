@@ -5,6 +5,7 @@
 #include "../ApplicationMemory.h"
 #include "GnomeFocusBridge.h"
 #include "TerminalProbe.h"
+#include "PreeditApplications.h"
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -404,7 +405,7 @@ bool nativeResetStillHere(const State& state, const std::optional<openkey::Snaps
 class OpenKeyAddon : public fcitx::InputMethodEngineV2 {
 public:
     explicit OpenKeyAddon(fcitx::Instance* instance) : instance_(instance),
-        gnomeBridge_(instance->eventLoop(), [this] { bridgeFocus_.reset(); ++memoryEpoch_; }) {
+        gnomeBridge_(instance->eventLoop(), [this] { bridgeFocus_.reset(); ++memoryEpoch_; refreshBridgeIdentity(); }) {
         instance->inputContextManager().registerProperty("openkeyState", &factory_);
         fcitx::readAsIni(config_, "conf/openkey.conf");
         openkey::ApplicationRules::parse(*config_.applicationRules, appRules_);
@@ -2879,6 +2880,19 @@ private:
             });
         });
     }
+    // Shell focus changed while a context stays focused: its Changed signal can
+    // arrive after the context's focus-in and void that request. Ask again so
+    // identity-based styles and terminal recognition keep working; this only
+    // refreshes the identity and never restores a remembered method.
+    void refreshBridgeIdentity() {
+        auto* ic = memoryFocus_;
+        if (!bridgeEligible(ic)) return;
+        const auto epoch = memoryEpoch_;
+        resolveGnome([this, ic, epoch](const auto& focus) {
+            if (epoch != memoryEpoch_ || memoryFocus_ != ic || !bridgeEligible(ic) || !focus) return;
+            bridgeFocus_ = focus;
+        });
+    }
     std::string memoryProgram(fcitx::InputContext* ic) const {
         if (openkey::ApplicationRules::identifiable(ic->program())) return ic->program();
         if (*config_.gnomeIdentity && gnomeContext(ic) && memoryFocus_ == ic && bridgeFocus_) return bridgeFocus_->key();
@@ -3119,9 +3133,25 @@ private:
     }
 
     openkey::ApplicationRules::Entries appRules_;
+    // The GNOME bridge identity of the focused context, once resolved.
+    const openkey::GnomeFocus* bridgeIdentity(fcitx::InputContext* ic) const {
+        return *config_.gnomeIdentity && gnomeContext(ic) && memoryFocus_ == ic && bridgeFocus_ ?
+            &*bridgeFocus_ : nullptr;
+    }
     InputStyle styleFor(fcitx::InputContext* ic) const {
-        const auto found = appRules_.find(ic->program());
-        if (found == appRules_.end()) return *config_.style;
+        // Exact Fcitx program first; on GNOME (program gnome-shell) the bridge
+        // key, as shown in application memory: gnome:<desktop id>.
+        const auto* identity = bridgeIdentity(ic);
+        auto found = appRules_.find(ic->program());
+        if (found == appRules_.end() && identity) found = appRules_.find(identity->key());
+        if (found == appRules_.end()) {
+            const auto style = *config_.style;
+            if ((style == InputStyle::NativeDirect || style == InputStyle::Direct) &&
+                !(ic->capabilityFlags() & fcitx::CapabilityFlag::SurroundingText) &&
+                (openkey::jetbrainsApplication(ic->program()) || (identity && openkey::jetbrainsApplication(identity->app))))
+                return InputStyle::Preedit;
+            return style;
+        }
         if (found->second == "Preedit") return InputStyle::Preedit;
         if (found->second == "Direct") return InputStyle::Direct;
         if (found->second == "CommitOnly") return InputStyle::CommitOnly;

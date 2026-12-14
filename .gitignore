@@ -24,3 +24,6 @@ Sources/OpenKey/win32/OpenKey/x64/OpenKey/*
 /Sources/OpenKey/win32/OpenKey/OpenKeyUpdate/Win32/analysis-*.log
 /Sources/OpenKey/win32/OpenKey/OpenKey.UI/Generated Files/
 /Sources/OpenKey/win32/OpenKey/OpenKey.UI/obj/
+
+# Python bytecode cache
+__pycache__/

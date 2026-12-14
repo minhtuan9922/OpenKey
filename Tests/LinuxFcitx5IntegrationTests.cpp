@@ -2,6 +2,7 @@
 // Paths are isolated by Fcitx's test helper; no real display/frontend is loaded.
 #include "DirectInput.h"
 #include "../Sources/OpenKey/linux/ApplicationMemory.h"
+#include "../Sources/OpenKey/linux/MacroTable.h"
 #include "GnomeFocusBridge.h"
 #include <fcitx-config/iniparser.h>
 #include <fcitx-utils/testing.h>
@@ -751,6 +752,69 @@ int main(int argc, char** args) {
         terminalOff.setValueByPath("InputStyle", "Preedit");
         terminalOff.setValueByPath("TerminalDeleteFix", "False");
         engine->setConfig(terminalOff);
+        app = "google-chrome.desktop"; ++serial; changed(); co_await pump(10);
+    }
+    // Android Studio (JetBrains Runtime, native Wayland) offers no surrounding
+    // text: NativeDirect leaves words raw there, so the JetBrains identity uses
+    // Preedit. Rules also match the bridge key and win over that default.
+    {
+        const fcitx::CapabilityFlags jbr{fcitx::CapabilityFlag::Preedit, fcitx::CapabilityFlag::FormattedPreedit};
+        auto surrounding = jbr; surrounding |= fcitx::CapabilityFlag::SurroundingText;
+        // After "ddang": what the document holds and the client preedit.
+        struct Case { const char* desktop; std::string rules; fcitx::CapabilityFlags caps;
+                      const char* midWord; const char* preedit; const char* text; const char* why; };
+        const std::vector<Case> cases{
+            {"android-studio_android-studio.desktop", "", jbr, "", "đang", "đang gõ ", "Android Studio without surrounding text must type through Preedit"},
+            {"jetbrains-idea.desktop", "", jbr, "", "đang", "đang gõ ", "JetBrains IDE without surrounding text must type through Preedit"},
+            {"android-studio_android-studio.desktop", "", surrounding, nullptr, "", nullptr, "JetBrains with surrounding text keeps NativeDirect"},
+            {"google-chrome.desktop", "", jbr, "ddang", "", "ddang gox ", "Other applications keep the configured NativeDirect style"},
+            {"google-chrome.desktop", openkey::MacroTable::encode({{"gnome:google-chrome.desktop", "Preedit"}}), jbr, "", "đang", "đang gõ ",
+             "A rule must match the GNOME bridge identity"},
+            {"android-studio_android-studio.desktop",
+             openkey::MacroTable::encode({{"gnome:android-studio_android-studio.desktop", "CommitOnly"}}), jbr, "", "", "đang gõ ",
+             "An explicit rule must win over the JetBrains default"},
+        };
+        for (const auto& test : cases) {
+            fcitx::RawConfig style;
+            style.setValueByPath("InputStyle", "NativeDirect");
+            style.setValueByPath("ApplicationRules", test.rules);
+            engine->setConfig(style);
+            app = test.desktop; ++serial; changed(); co_await pump(10);
+            Editor studio(instance.inputContextManager(), "gnome-shell"); studio.frontendName = "ibus";
+            studio.directDocument = true;
+            studio.setCapabilityFlags(test.caps);
+            studio.focusIn(); co_await pump();
+            instance.setCurrentInputMethod(&studio, "openkey-telex", false); co_await pump();
+            studio.type("ddang");
+            require(studio.preedit() == test.preedit && (!test.midWord || studio.committed == test.midWord), test.why);
+            studio.type(" gox ");
+            if (test.text) require(studio.committed == test.text, test.why);
+            studio.focusOut();
+        }
+        // GNOME can announce the window change after the context's focus-in;
+        // that Changed voids the first request and identity must be asked again.
+        {
+            fcitx::RawConfig style;
+            style.setValueByPath("InputStyle", "NativeDirect");
+            style.setValueByPath("ApplicationRules", "");
+            engine->setConfig(style);
+            app = "google-chrome.desktop"; ++serial; changed(); co_await pump(10);
+            Editor studio(instance.inputContextManager(), "gnome-shell"); studio.frontendName = "ibus";
+            studio.directDocument = true;
+            studio.setCapabilityFlags(jbr);
+            // Method chosen before focus: a switch while focused re-reads identity by itself.
+            instance.setCurrentInputMethod(&studio, "openkey-telex", false); co_await pump();
+            app = "android-studio_android-studio.desktop"; ++serial;
+            studio.focusIn(); changed(); co_await pump();
+            require(instance.inputMethod(&studio) == "openkey-telex", "Late-change fixture must keep OpenKey active");
+            studio.type("ddang gox ");
+            require(studio.committed == "đang gõ ", "Identity must be re-read after a late Shell focus change");
+            studio.focusOut();
+        }
+        fcitx::RawConfig styleBack;
+        styleBack.setValueByPath("InputStyle", "Preedit");
+        styleBack.setValueByPath("ApplicationRules", "");
+        engine->setConfig(styleBack);
         app = "google-chrome.desktop"; ++serial; changed(); co_await pump(10);
     }
     shell.releaseName("org.gnome.Shell"); co_await pump();
