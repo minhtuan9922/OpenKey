@@ -4,6 +4,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 void require(bool condition, const std::string& message) {
@@ -119,8 +121,8 @@ struct Shell {
         static const GDBusInterfaceVTable table{[](GDBusConnection*, const char*, const char*, const char*, const char*,
             GVariant*, GDBusMethodInvocation* invocation, gpointer data) {
                 auto& self = *static_cast<Shell*>(data);
-                g_dbus_method_invocation_return_value(invocation, g_variant_new("(ssu)", self.app.c_str(),
-                    "01234567-89ab-cdef-0123-456789abcdef", self.serial));
+                if (self.slow) { self.waiting.push_back(invocation); return; }
+                self.answer(invocation);
             }, nullptr, nullptr, {}};
         auto* node = g_dbus_node_info_new_for_xml("<node><interface name='org.openkey.FocusedApplication1'><method name='GetFocus'>"
             "<arg type='s' direction='out'/><arg type='s' direction='out'/><arg type='u' direction='out'/></method>"
@@ -133,7 +135,17 @@ struct Shell {
         app = id; ++serial;
         g_dbus_connection_emit_signal(bus, nullptr, "/org/openkey/FocusedApplication", "org.openkey.FocusedApplication1", "Changed", nullptr, nullptr);
     }
+    void answer(GDBusMethodInvocation* invocation) {
+        g_dbus_method_invocation_return_value(invocation, g_variant_new("(ssu)", app.c_str(),
+            "01234567-89ab-cdef-0123-456789abcdef", serial));
+    }
+    void respond() {
+        slow = false;
+        for (auto* invocation : std::exchange(waiting, {})) answer(invocation);
+    }
     GDBusConnection* bus;
+    bool slow = false; // hold the answers until respond()
+    std::vector<GDBusMethodInvocation*> waiting;
     std::string app;
     guint serial = 1;
 };
@@ -346,6 +358,40 @@ void applicationMemory(IBusBus* bus, Settings& settings) {
     gnome.type("tieengs ");
     gnome.expect("tiếng ", "", "Typing under GNOME");
     gnome.blur();
+
+    const auto returnsTo = [&](const char* app, const char* type, const char* what) {
+        shell.move(app);
+        gnome.focus();
+        require(waitFor([&] { return settings.get(memory, "CurrentApplication") == std::string("gnome:") + app; }) &&
+            settings.method() == "openkey" && settings.get(addon, "InputType") == type, what);
+        gnome.blur();
+    };
+    // A panel menu takes the focus: the choice belongs to the application left behind.
+    require(settings.set(addon, "{'InputType': <'VNI'>}"), "Choice from a menu");
+    returnsTo("firefox.desktop", "VNI", "A choice made while no text field has focus was lost");
+    // The menu has closed, but GNOME has not named the application yet.
+    shell.slow = true;
+    gnome.focus();
+    require(!shell.waiting.empty(), "The application must still be unknown");
+    require(settings.set(addon, "{'InputType': <'SimpleTelex2'>}"), "Choice before identification");
+    shell.respond();
+    require(waitFor([&] { return settings.get(memory, "CurrentApplication") == "gnome:firefox.desktop"; }), "Late identification");
+    require(settings.get(addon, "InputType") == "SimpleTelex2", "Late identification reverted the choice");
+    gnome.blur();
+    shell.move("terminal.desktop");
+    gnome.focus();
+    require(waitFor([&] { return settings.method() == "keyboard-us"; }), "The choice leaked to another application");
+    settings.select("openkey");
+    require(settings.set(addon, "{'InputType': <'Telex'>}"), "Telex for the terminal");
+    gnome.blur();
+    returnsTo("firefox.desktop", "SimpleTelex2", "A choice made before identification was not remembered");
+    // An unidentified choice is dropped with the focus, never given to the next application.
+    shell.slow = true;
+    gnome.focus();
+    require(settings.set(addon, "{'InputType': <'VNI'>}"), "Choice in an application that is never named");
+    gnome.blur();
+    shell.respond();
+    returnsTo("terminal.desktop", "Telex", "A dropped choice reached the next application");
     require(settings.set(addon, "{'RememberInputMethodPerApplication': <'False'>, 'UseGnomeApplicationIdentity': <'False'>}"), "Memory not disabled");
 }
 }

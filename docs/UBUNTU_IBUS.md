@@ -7,7 +7,7 @@ gạch chân (**Preedit**).
 ## Cài đặt
 
 ```bash
-sudo apt install ./openkey-ibus_3.1.0~alpha.2-1_amd64.deb
+sudo apt install ./openkey-ibus_3.1.0~alpha.3-1_amd64.deb
 ```
 
 Gói `openkey-ibus` thay thế gói `openkey` (bản Fcitx5), vì hai gói cài cùng
@@ -24,6 +24,43 @@ Mỗi phiên chỉ có một bộ khung giữ vai trò IBus. Nếu đang dùng F
 
 Quay lại Fcitx5: cài lại gói `openkey`, chạy `im-config -n fcitx5`, bật lại tự
 khởi động Fcitx5 rồi đăng nhập lại.
+
+## Lệnh cài đặt trên GNOME
+
+Xem nguồn nhập hiện tại trước khi đổi; lệnh `set sources` thay cả danh sách, nên
+giữ lại các nguồn khác nếu bạn cần:
+
+```bash
+gsettings get org.gnome.desktop.input-sources sources
+gsettings get org.gnome.desktop.input-sources per-window
+```
+
+Chỉ dùng OpenKey, đổi Việt/Anh bằng `Control+space` (nên dùng khi bật nhớ theo ứng dụng):
+
+```bash
+gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'openkey')]"
+```
+
+Dùng cả English (US) và OpenKey, đổi nguồn bằng `Super+Space`:
+
+```bash
+gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('ibus', 'openkey')]"
+```
+
+Một nguồn nhập chung cho mọi cửa sổ, hoặc riêng cho từng cửa sổ:
+
+```bash
+gsettings set org.gnome.desktop.input-sources per-window false   # chung
+gsettings set org.gnome.desktop.input-sources per-window true    # riêng
+```
+
+Kiểm tra bộ gõ đang chạy và biến môi trường:
+
+```bash
+ibus engine                              # openkey khi OpenKey là nguồn nhập
+env | grep -E 'IM_MODULE|XMODIFIERS'     # không còn chữ fcitx
+gnome-extensions info openkey-app-identity@openkey.local   # State: ACTIVE
+```
 
 ## Khác bản Fcitx5
 
@@ -89,16 +126,19 @@ Mặc định tắt. Trên GNOME Wayland cần bật cả **Nhớ bộ gõ theo 
 diện ứng dụng GNOME**, cùng extension `openkey-app-identity` đi kèm gói.
 
 - Nhớ kiểu gõ và Việt/Anh của OpenKey theo ứng dụng, không theo cửa sổ. Không nhớ
-  nguồn nhập đổi bằng `Super+Space`.
+  nguồn nhập đổi bằng `Super+Space` hoặc biểu tượng nguồn nhập của GNOME: cách đó
+  tắt hẳn OpenKey, và khi `per-window` tắt thì đổi luôn ở mọi ứng dụng. Để mọi lần
+  đổi Việt/Anh đều được nhớ, chỉ để OpenKey làm nguồn nhập (xem
+  [Lệnh cài đặt trên GNOME](#lệnh-cài-đặt-trên-gnome)).
 - Khi `per-window` bật, cửa sổ mới có thể mở bằng nguồn nhập khác; ghi nhớ chỉ có
-  tác dụng sau khi chuyển sang OpenKey. Dùng chung một nguồn cho mọi cửa sổ:
-  `gsettings set org.gnome.desktop.input-sources per-window false`.
+  tác dụng sau khi chuyển sang OpenKey.
 
 ## Giới hạn đã biết
 
 - Nhớ theo ứng dụng: sau khi chuyển cửa sổ, OpenKey cần khoảng 70 ms để nhận diện
-  ứng dụng. Kiểu gõ đổi trong khoảng đó không được nhớ và có thể bị trả về lựa
-  chọn cũ. Chưa thử trường hợp bấm menu tray bằng chuột, lúc menu vừa đóng.
+  ứng dụng. Từ alpha.3, kiểu gõ đổi trong khoảng đó, hoặc từ menu tray khi không có
+  ô nhập nào được focus, vẫn được nhớ. Nếu rời ứng dụng trước khi nhận diện xong thì
+  lựa chọn bị bỏ, không gán nhầm sang ứng dụng khác.
 - Nếu tiêu điểm bị lấy đi khi từ còn gạch chân (cửa sổ khác tự bật lên), ứng dụng
   GTK, Firefox và LibreOffice bỏ từ đó. Alt+Tab không bị. Từ alpha.2, bấm
   Ctrl/Alt/Super chốt từ trước nên mở Overview bằng Super không làm mất từ.

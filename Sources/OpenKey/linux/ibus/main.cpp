@@ -26,6 +26,7 @@ public:
     bool typing() const override { return !session_.empty(); }
     bool sensitive() const override { return sensitive_; }
     std::string program() const override { return program_; }
+    bool placeholder() const override { return program_ == "fake"; }
 
     void enable() { application->enabled(this); }
     void disable() {
@@ -34,8 +35,6 @@ public:
     }
     void focusIn(const char* client) {
         program_ = client ? client : "";
-        // IBus's own stand-in while no text field has focus; not an application.
-        if (program_ == "fake") program_.clear();
         session_.clear();
         application->hotkeys().forget();
         application->enabled(this);

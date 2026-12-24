@@ -19,6 +19,7 @@ public:
     virtual bool typing() const = 0;
     virtual bool sensitive() const = 0;
     virtual std::string program() const = 0;
+    virtual bool placeholder() const = 0; // IBus's stand-in while no text field has focus
 };
 
 // State shared by every engine object: settings, English/Vietnamese, hotkeys and
@@ -73,6 +74,7 @@ private:
     std::string key_;     // identified focused application
     std::string lastKey_; // the last one, for a choice made from a panel menu
     bool restorePending_ = false;
+    bool choicePending_ = false; // made before the application was identified
     unsigned long keys_ = 0, keysAtFocus_ = 0;
     GnomeFocus gnome_;
 };

@@ -53,10 +53,12 @@ bool Application::usesBridge(EngineView* view) const {
 }
 void Application::focusIn(EngineView* view) {
     gnome_.cancel();
-    focused_ = view;
     key_.clear();
     keysAtFocus_ = keys_;
-    restorePending_ = false;
+    restorePending_ = choicePending_ = false;
+    // No text field: the application left behind keeps its claim on a choice.
+    focused_ = view->placeholder() ? nullptr : view;
+    if (!focused_) return;
     if (!remembers() || view->sensitive()) return;
     if (ApplicationRules::identifiable(view->program())) {
         key_ = view->program();
@@ -71,7 +73,7 @@ void Application::focusOut(EngineView* view) {
     gnome_.cancel();
     focused_ = nullptr;
     key_.clear();
-    restorePending_ = false;
+    restorePending_ = choicePending_ = false;
 }
 void Application::identify(bool restore) {
     gnome_.resolve([this, restore](const std::string& key) {
@@ -79,6 +81,8 @@ void Application::identify(bool restore) {
         key_ = lastKey_ = key;
         const bool first = restore && restorePending_;
         restorePending_ = false;
+        // The user chose before the application had a name: keep that choice.
+        if (choicePending_) { choicePending_ = false; rememberChoice(); return; }
         // Never switch under a word, or once typing began while waiting.
         if (first && keys_ == keysAtFocus_ && !focused_->typing()) restoreFor(key);
     });
@@ -104,6 +108,7 @@ void Application::rememberChoice() {
     if (!remembers()) return;
     // Opening a panel menu can take the focus away first.
     const auto& key = key_.empty() && !focused_ ? lastKey_ : key_;
+    choicePending_ = key.empty() && focused_ && usesBridge(focused_);
     if (!key.empty() && memory_.remember(key, token())) save(memoryFile, {{"Entries", memory_.encode()}});
 }
 
