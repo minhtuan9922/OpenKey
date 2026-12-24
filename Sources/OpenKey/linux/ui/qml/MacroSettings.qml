@@ -73,7 +73,8 @@ Pane {
             Layout.fillWidth: true
             color: card.uiPalette.muted
             wrapMode: Text.Wrap
-            text: !card.available ? "Cần addon có hỗ trợ gõ tắt và kết nối Fcitx5." :
+            text: !card.available ? (card.uiPalette.ibus ? "Cần OpenKey đang chạy trong IBus." :
+                "Cần addon có hỗ trợ gõ tắt và kết nối Fcitx5.") :
                 card.loaded && card.macroBaseline !== card.controller.runtimeMacroTable ? "Bảng runtime đã đổi. Đọc lại và đối chiếu trước khi áp dụng." :
                 "Thêm cùng từ khóa sẽ thay nội dung của mục đó. Tối đa 256 mục; từ khóa tối đa 32 đơn vị UTF-16."
         }
@@ -142,7 +143,7 @@ Pane {
             }
         }
         Label { Layout.fillWidth: true; text: card.fileStatus; wrapMode: Text.Wrap; color: card.uiPalette.muted }
-        ConfigFeedback { id: feedback; result: card.controller !== null ? card.controller.result : "offline" }
+        ConfigFeedback { id: feedback; framework: card.uiPalette.framework; result: card.controller !== null ? card.controller.result : "offline" }
         Label { Layout.fillWidth: true; text: feedback.text; wrapMode: Text.Wrap; color: card.uiPalette.muted }
         Label {
             Layout.fillWidth: true; wrapMode: Text.Wrap; color: card.uiPalette.muted

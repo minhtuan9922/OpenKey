@@ -1,5 +1,6 @@
 #include "SettingsController.h"
 #include "InputConfigBackup.h"
+#include "../Backend.h"
 #include "../MacroTable.h"
 #include "../ApplicationRules.h"
 #include <QDBusArgument>
@@ -11,9 +12,9 @@
 #include <utility>
 
 namespace {
-const QString service = QStringLiteral("org.fcitx.Fcitx5");
+const QString service = openkey::backend().service;
 const QStringList advancedKeys{"FreeMark", "AllowConsonantZFWJ", "QuickStartConsonant", "QuickEndConsonant", "RestoreWrongSpelling", "RememberInputMethodPerApplication", "UseGnomeApplicationIdentity"};
-const QString uri = QStringLiteral("fcitx://config/addon/openkey");
+const QString uri = openkey::backend().addonUri;
 bool validStyle(const QString& style) {
     return style == "Preedit" || style == "Direct" || style == "CommitOnly" || style == "NativeDirect";
 }
@@ -51,7 +52,7 @@ void SettingsController::call(const QString& destination, const QString& method,
                               const QVariantList& arguments, Callback callback, bool busMethod) {
     auto message = QDBusMessage::createMethodCall(destination,
         busMethod ? "/org/freedesktop/DBus" : "/controller",
-        busMethod ? "org.freedesktop.DBus" : "org.fcitx.Fcitx.Controller1", method);
+        busMethod ? "org.freedesktop.DBus" : openkey::backend().interface, method);
     message.setAutoStartService(false);
     message.setArguments(arguments);
     const auto generation = generation_;
@@ -95,6 +96,7 @@ bool SettingsController::decode(const QDBusMessage& reply, QVariantMap& values) 
     const auto schema = reply.arguments()[1].value<QDBusArgument>();
     if (schema.currentSignature() != "a(sa(sssva{sv}))") return false;
     bool foundStyle = false, foundDiagnostics = false;
+    bool directSupported = false;
     bool commitOnlySupported = false;
     bool nativeDirectSupported = false;
     int spellingEntries = 0, modernEntries = 0;
@@ -127,8 +129,11 @@ bool SettingsController::decode(const QDBusMessage& reply, QVariantMap& values) 
             if (name == "InputStyle") {
                 if (foundStyle || type != "Enum") return false;
                 const auto values = variantMap(extra.value("Enum"));
-                if ((values.size() < 2 || values.size() > 4) || !stringValue(values.value("0"), "Preedit") ||
-                    !stringValue(values.value("1"), "Direct")) return false;
+                // The IBus engine has Preedit alone so far.
+                if (values.isEmpty() || values.size() > 4 || !stringValue(values.value("0"), "Preedit")) return false;
+                directSupported = values.size() >= 2;
+                if (!directSupported && qstrcmp(openkey::backend().framework, "IBus")) return false;
+                if (directSupported && !stringValue(values.value("1"), "Direct")) return false;
                 commitOnlySupported = values.size() >= 3 && stringValue(values.value("2"), "CommitOnly");
                 if (values.size() >= 3 && !commitOnlySupported) return false;
                 nativeDirectSupported = values.size() == 4 && stringValue(values.value("3"), "NativeDirect");
@@ -163,10 +168,11 @@ bool SettingsController::decode(const QDBusMessage& reply, QVariantMap& values) 
     }
     schema.endArray();
     if (!foundStyle || !foundDiagnostics) return false;
+    if (value.toString() == "Direct" && !directSupported) return false;
     if (value.toString() == "CommitOnly" && !commitOnlySupported) return false;
     if (value.toString() == "NativeDirect" && !nativeDirectSupported) return false;
     values = {{"InputStyle", value}, {"DirectDiagnostics", diagnostics},
-              {"CommitOnlySupported", commitOnlySupported}, {"NativeDirectSupported", nativeDirectSupported}};
+              {"DirectSupported", directSupported}, {"CommitOnlySupported", commitOnlySupported}, {"NativeDirectSupported", nativeDirectSupported}};
     const auto check = raw.value("CheckSpelling"), modern = raw.value("UseModernOrthography");
     if (spellingEntries == 1 && modernEntries == 1 && optionalTypesValid &&
         (stringValue(check, "True") || stringValue(check, "False")) &&
@@ -318,6 +324,7 @@ void SettingsController::applyValue(const QString& key, const QString& target) {
         finish("invalid"); return;
     }
     if (!ready_ || owner_.isEmpty()) { finish("unavailable"); return; }
+    if (styleField && target == "Direct" && !directSupported()) { finish("unsupported"); return; }
     if (styleField && target == "CommitOnly" && !commitOnlySupported()) { finish("unsupported"); return; }
     if (styleField && target == "NativeDirect" && !nativeDirectSupported()) { finish("unsupported"); return; }
     if (spellingField && !spellingSupported()) { finish("unsupported"); return; }
@@ -335,6 +342,8 @@ void SettingsController::applyValue(const QString& key, const QString& target) {
         read([this, key, optionalField, expected, target](const QDBusMessage& fresh) {
             QVariantMap values;
             if (!decode(fresh, values)) { finish("error"); return; }
+            if (key == "InputStyle" && target == "Direct" &&
+                !values.value("DirectSupported").toBool()) { finish("unsupported"); return; }
             if (key == "InputStyle" && target == "CommitOnly" &&
                 !values.value("CommitOnlySupported").toBool()) { finish("unsupported"); return; }
             if (key == "InputStyle" && target == "NativeDirect" &&

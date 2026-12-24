@@ -66,7 +66,7 @@ Pane {
         function onChanged() { card.preview = ({ok: false}) }
     }
     onControllerChanged: preview = ({ok: false})
-    ConfigFeedback { id: result; result: card.controller !== null ? card.controller.result : "offline" }
+    ConfigFeedback { id: result; framework: card.uiPalette.framework; result: card.controller !== null ? card.controller.result : "offline" }
     padding: uiPalette.cardPadding
     background: Rectangle { color: card.uiPalette.card; radius: card.uiPalette.radius; border.color: card.uiPalette.stroke }
     contentItem: ColumnLayout {
@@ -80,7 +80,7 @@ Pane {
             wrapMode: Text.Wrap
         }
         Label {
-            text: "Tạo JSON từ cấu hình đang chạy rồi lưu thành file, hoặc mở bản sao đã lưu. Bạn cũng có thể sao chép/dán JSON thủ công. Luôn xem trước trước khi khôi phục. Bản sao không chứa phím tắt Fcitx5, gõ tắt, lựa chọn Telex/VNI hoặc theme."
+            text: "Tạo JSON từ cấu hình đang chạy rồi lưu thành file, hoặc mở bản sao đã lưu. Bạn cũng có thể sao chép/dán JSON thủ công. Luôn xem trước trước khi khôi phục. Bản sao không chứa phím tắt " + card.uiPalette.framework + ", gõ tắt, lựa chọn Telex/VNI hoặc theme."
             color: card.uiPalette.muted
             textFormat: Text.PlainText
             Layout.fillWidth: true

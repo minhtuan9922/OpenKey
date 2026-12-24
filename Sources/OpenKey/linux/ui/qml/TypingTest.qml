@@ -26,7 +26,7 @@ Pane {
             wrapMode: Text.Wrap
         }
         Label {
-            text: "Bật OpenKey bằng phím tắt hoặc menu Fcitx5, rồi gõ vào ô bên dưới. Chọn mẫu chỉ đổi hướng dẫn; không đổi bộ gõ đang dùng."
+            text: "Bật OpenKey bằng phím tắt hoặc menu " + card.uiPalette.framework + ", rồi gõ vào ô bên dưới. Chọn mẫu chỉ đổi hướng dẫn; không đổi bộ gõ đang dùng."
             color: card.uiPalette.muted
             Layout.fillWidth: true
             wrapMode: Text.Wrap

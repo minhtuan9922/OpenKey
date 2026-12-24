@@ -1,0 +1,151 @@
+# OpenKey cho IBus (alpha)
+
+Bản OpenKey chạy trực tiếp trong IBus, không cần Fcitx5. Giao diện cài đặt, tray
+và engine tiếng Việt dùng chung mã với bản Fcitx5. Bản này hiện chỉ có chế độ có
+gạch chân (**Preedit**).
+
+## Cài đặt
+
+```bash
+sudo apt install ./openkey-ibus_3.1.0~alpha.3-1_amd64.deb
+```
+
+Gói `openkey-ibus` thay thế gói `openkey` (bản Fcitx5), vì hai gói cài cùng
+`openkey-settings` và tray. Cấu hình của hai bản nằm riêng nên quay lại bản kia
+không mất gì.
+
+Mỗi phiên chỉ có một bộ khung giữ vai trò IBus. Nếu đang dùng Fcitx5:
+
+1. `im-config -n ibus`
+2. Tắt tự khởi động Fcitx5: bỏ `~/.config/autostart/org.fcitx.Fcitx5.desktop` nếu có.
+3. Đăng xuất rồi đăng nhập lại.
+4. GNOME: **Cài đặt → Bàn phím → Nguồn nhập → Thêm → Tiếng Việt → OpenKey**.
+   Desktop khác: `ibus-setup` → Input Method → Add.
+
+Quay lại Fcitx5: cài lại gói `openkey`, chạy `im-config -n fcitx5`, bật lại tự
+khởi động Fcitx5 rồi đăng nhập lại.
+
+## Lệnh cài đặt trên GNOME
+
+Xem nguồn nhập hiện tại trước khi đổi; lệnh `set sources` thay cả danh sách, nên
+giữ lại các nguồn khác nếu bạn cần:
+
+```bash
+gsettings get org.gnome.desktop.input-sources sources
+gsettings get org.gnome.desktop.input-sources per-window
+```
+
+Chỉ dùng OpenKey, đổi Việt/Anh bằng `Control+space` (nên dùng khi bật nhớ theo ứng dụng):
+
+```bash
+gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'openkey')]"
+```
+
+Dùng cả English (US) và OpenKey, đổi nguồn bằng `Super+Space`:
+
+```bash
+gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('ibus', 'openkey')]"
+```
+
+Một nguồn nhập chung cho mọi cửa sổ, hoặc riêng cho từng cửa sổ:
+
+```bash
+gsettings set org.gnome.desktop.input-sources per-window false   # chung
+gsettings set org.gnome.desktop.input-sources per-window true    # riêng
+```
+
+Kiểm tra bộ gõ đang chạy và biến môi trường:
+
+```bash
+ibus engine                              # openkey khi OpenKey là nguồn nhập
+env | grep -E 'IM_MODULE|XMODIFIERS'     # không còn chữ fcitx
+gnome-extensions info openkey-app-identity@openkey.local   # State: ACTIVE
+```
+
+## Khác bản Fcitx5
+
+| | Fcitx5 | IBus |
+| --- | --- | --- |
+| Chế độ gõ | Preedit, Direct, CommitOnly, NativeDirect | Preedit |
+| Tiếng Anh | Bộ gõ `keyboard-us` riêng | Trạng thái tắt gõ trong OpenKey |
+| Phím tắt | Phím chung của Fcitx5 | Phím riêng của OpenKey, chỉ khi OpenKey là nguồn nhập |
+| Chuyển nhóm | Có | Lưu nhưng không có tác dụng |
+| Cấu hình | `~/.config/fcitx5/conf/openkey*.conf` | `~/.config/openkey/ibus*.conf` |
+
+Phím Việt/Anh mặc định là `Control+space`. Quy tắc theo ứng dụng cho các chế độ
+khác được lưu nhưng chưa có tác dụng. Cấu hình không tự chuyển giữa hai bản; dùng
+sao lưu/khôi phục JSON trong giao diện (bản sao có chế độ khác Preedit sẽ bị từ chối).
+
+## Kiến trúc
+
+- `ibus/PreeditSession.h`: luồng phím của một từ, giống style Preedit của addon.
+- `ibus/Application.*`: cài đặt, Việt/Anh, phím tắt, nhớ theo ứng dụng.
+- `ibus/main.cpp`: engine IBus. Chữ gạch chân gửi với mode COMMIT, nên khi mất
+  focus hoặc reset IBus tự giữ lại từ; engine không gửi lần nữa.
+- `ibus/Controller.*`: `org.openkey.IBus` trên session bus, `/controller`. Cùng
+  phương thức và định dạng cấu hình như Fcitx5.
+- `linux/Backend.h`: nơi duy nhất chọn UI và tray nói chuyện với bên nào. Biến
+  `OPENKEY_BACKEND=fcitx5|ibus` ghi đè lựa chọn lúc build.
+
+## Build và kiểm thử
+
+```bash
+cmake -S . -B build/ibus -G Ninja -DOPENKEY_BUILD_IBUS=ON -DOPENKEY_BUILD_UI=ON -DOPENKEY_BUILD_SERVICE=ON
+cmake --build build/ibus && ctest --test-dir build/ibus --output-on-failure
+bash scripts/build-linux-ibus-deb.sh   # gói DEB
+```
+
+`Tests/RunIbusTests.sh` chạy `ibus-daemon` riêng với bus, cấu hình và địa chỉ
+riêng; không đụng tới bộ gõ của phiên đang dùng.
+
+## Nghiệm thu desktop (alpha.1, 2026-12-24)
+
+Ubuntu 26.04, GNOME 50 Wayland, `ydotool`, `scripts/linux-desktop-qa/qa.py`: GNOME
+Text Editor, LibreOffice Writer, Chrome, Firefox, Ptyxis, VS Code (editor, terminal
+thường và kitty) đều đúng 4/4 ca, gồm gõ nhanh 12 ms và gõ gối phím.
+
+## Nghiệm thu desktop (alpha.2, 2026-12-24)
+
+Cùng máy, `ydotool`, `scripts/linux-desktop-qa/ibus.py [super tray memory]` và các
+kịch bản tạm trước nó (bộ ca alpha.1 ở trên chưa chạy lại đủ trên alpha.2):
+
+| Thử | Kết quả |
+| --- | --- |
+| Bấm Super khi từ còn gạch chân (Text Editor) | Lượt đầu ô đọc về trống, chưa rõ nguyên nhân; 16 lượt sau giữ nguyên từ |
+| Đổi 4 kiểu gõ và tiếng Anh từ menu tray, rồi gõ | 5/5 |
+| `Control+space` tắt rồi bật tiếng Việt | 2/2 |
+| Mở Cài đặt, Gõ tắt, Giới thiệu từ menu tray | 3/3 mở được |
+| Nhớ theo ứng dụng: Text Editor và LibreOffice Writer, chuyển bằng Alt+Tab | 8/8 |
+
+Chưa thử: ứng dụng X11 và Qt, đổi từng tùy chọn trong cửa sổ cài đặt, danh sách
+đã nhớ sau khi khởi động lại máy.
+
+## Nhớ theo ứng dụng
+
+Mặc định tắt. Trên GNOME Wayland cần bật cả **Nhớ bộ gõ theo ứng dụng** và **Nhận
+diện ứng dụng GNOME**, cùng extension `openkey-app-identity` đi kèm gói.
+
+- Nhớ kiểu gõ và Việt/Anh của OpenKey theo ứng dụng, không theo cửa sổ. Không nhớ
+  nguồn nhập đổi bằng `Super+Space` hoặc biểu tượng nguồn nhập của GNOME: cách đó
+  tắt hẳn OpenKey, và khi `per-window` tắt thì đổi luôn ở mọi ứng dụng. Để mọi lần
+  đổi Việt/Anh đều được nhớ, chỉ để OpenKey làm nguồn nhập (xem
+  [Lệnh cài đặt trên GNOME](#lệnh-cài-đặt-trên-gnome)).
+- Khi `per-window` bật, cửa sổ mới có thể mở bằng nguồn nhập khác; ghi nhớ chỉ có
+  tác dụng sau khi chuyển sang OpenKey.
+
+## Giới hạn đã biết
+
+- Nhớ theo ứng dụng: sau khi chuyển cửa sổ, OpenKey cần khoảng 70 ms để nhận diện
+  ứng dụng. Từ alpha.3, kiểu gõ đổi trong khoảng đó, hoặc từ menu tray khi không có
+  ô nhập nào được focus, vẫn được nhớ. Nếu rời ứng dụng trước khi nhận diện xong thì
+  lựa chọn bị bỏ, không gán nhầm sang ứng dụng khác.
+- Nếu tiêu điểm bị lấy đi khi từ còn gạch chân (cửa sổ khác tự bật lên), ứng dụng
+  GTK, Firefox và LibreOffice bỏ từ đó. Alt+Tab không bị. Từ alpha.2, bấm
+  Ctrl/Alt/Super chốt từ trước nên mở Overview bằng Super không làm mất từ.
+- GNOME giữ nguồn nhập, có thể riêng cho từng cửa sổ (`per-window`). Tray và giao
+  diện đổi kiểu gõ và Việt/Anh của OpenKey, không đổi nguồn nhập của cửa sổ; dùng
+  `Super+Space` cho việc đó.
+- Biến `QT_IM_MODULE=fcitx`/`XMODIFIERS=@im=fcitx` còn sót trong `~/.bash_profile`
+  có thể làm ứng dụng Qt/X11 không gõ được với IBus. Xóa các dòng đó rồi khởi động
+  lại máy: nếu tài khoản bật linger (`loginctl show-user $USER -p Linger`), đăng
+  xuất không xóa được giá trị cũ. Kiểm tra: `env | grep -E 'IM_MODULE|XMODIFIERS'`.

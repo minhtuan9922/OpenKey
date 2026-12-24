@@ -64,6 +64,9 @@ Desktop typing QA (GNOME Wayland session, ydotoold, wl-clipboard, OpenKey
 NativeDirect, GNOME extension `openkey-app-identity` enabled; keep hands off the
 keyboard while it runs): `python3 scripts/linux-desktop-qa/qa.py`. It opens test
 windows with temporary profiles and types only while the expected app is focused.
+IBus edition only: `python3 scripts/linux-desktop-qa/ibus.py [super tray memory]`
+checks the Super key, the tray menu and per-application memory.
+
 It builds/tests addon + service + settings, packages the GNOME extension,
 then verifies the extracted payload. Install using `sudo apt install ./file.deb`
 so APT resolves runtime libraries; maintainer scripts never download packages.

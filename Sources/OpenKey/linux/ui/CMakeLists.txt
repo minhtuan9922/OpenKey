@@ -147,4 +147,17 @@ if(OPENKEY_BUILD_SMOKE_TESTS)
     set_tests_properties(openkey_settings_hidpi_tests PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_IM_MODULE=compose;QT_SCALE_FACTOR=2"
         TIMEOUT 60)
+    if(OPENKEY_BUILD_IBUS)
+        # The tests above mock Fcitx5; the wire contract is the same.
+        get_property(openkey_ui_tests DIRECTORY PROPERTY TESTS)
+        set_property(TEST ${openkey_ui_tests} APPEND PROPERTY ENVIRONMENT "OPENKEY_BACKEND=fcitx5")
+        if(OPENKEY_BUILD_SERVICE)
+            add_executable(openkey_ibus_ui_tests ${PROJECT_SOURCE_DIR}/Tests/LinuxIbusUiTests.cpp)
+            target_link_libraries(openkey_ibus_ui_tests PRIVATE openkey_settings_model openkey_fcitx_status Qt6::Test)
+            target_compile_options(openkey_ibus_ui_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+            add_test(NAME openkey_ibus_ui_tests COMMAND bash "${PROJECT_SOURCE_DIR}/Tests/RunIbusTests.sh"
+                $<TARGET_FILE:ibus-engine-openkey> $<TARGET_FILE:openkey_ibus_ui_tests>)
+            set_tests_properties(openkey_ibus_ui_tests PROPERTIES TIMEOUT 60)
+        endif()
+    endif()
 endif()

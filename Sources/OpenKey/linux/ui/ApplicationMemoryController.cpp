@@ -1,4 +1,5 @@
 #include "ApplicationMemoryController.h"
+#include "../Backend.h"
 #include "ApplicationMemoryBackup.h"
 #include "DesktopApplications.h"
 #include "../ApplicationMemory.h"
@@ -11,8 +12,8 @@
 #include <algorithm>
 
 namespace {
-const QString service = QStringLiteral("org.fcitx.Fcitx5");
-const QString uri = QStringLiteral("fcitx://config/addon/openkey/application-memory");
+const QString service = openkey::backend().service;
+const QString uri = openkey::backend().memoryUri;
 QVariantMap mapValue(const QVariant& value) {
     if (value.metaType().id() == QMetaType::QVariantMap) return value.toMap();
     if (value.metaType() != QMetaType::fromType<QDBusArgument>()) return {};
@@ -37,7 +38,7 @@ ApplicationMemoryController::ApplicationMemoryController(const QDBusConnection& 
 void ApplicationMemoryController::call(const QString& destination, const QString& method,
     const QVariantList& args, Callback callback, bool resolve) {
     auto message = QDBusMessage::createMethodCall(destination, resolve ? "/org/freedesktop/DBus" : "/controller",
-        resolve ? "org.freedesktop.DBus" : "org.fcitx.Fcitx.Controller1", method);
+        resolve ? "org.freedesktop.DBus" : openkey::backend().interface, method);
     message.setAutoStartService(false);
     message.setArguments(args);
     const auto generation = generation_;

@@ -310,6 +310,6 @@ Pane {
                 card.controller.result === "full" ? "Đã đủ " + card.maxApplications + " ứng dụng. Xóa bớt trước khi thêm." :
                 ["loaded", "confirmed", "applying", "loading"].indexOf(card.controller.result) >= 0 ? "" : feedback.text
         }
-        ConfigFeedback { id: feedback; result: card.controller !== null ? card.controller.result : "offline" }
+        ConfigFeedback { id: feedback; framework: card.uiPalette.framework; result: card.controller !== null ? card.controller.result : "offline" }
     }
 }

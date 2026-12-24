@@ -130,7 +130,7 @@ Pane {
             enabled: card.connected && card.preview.ok === true && card.controller.backupPreviewReady
             onClicked: { card.controller.restoreBackup(json.text, card.mode); card.preview = ({ok: false}); card.feedback = "" }
         }
-        ConfigFeedback { id: resultFeedback; result: card.controller !== null ? card.controller.result : "offline" }
+        ConfigFeedback { id: resultFeedback; framework: card.uiPalette.framework; result: card.controller !== null ? card.controller.result : "offline" }
         Label {
             objectName: "memoryBackupFeedback"; Layout.fillWidth: true; wrapMode: Text.Wrap; color: card.uiPalette.muted
             text: card.feedback || (card.controller !== null && card.controller.result === "confirmed" ? "Đã xác nhận danh sách đã nhớ. Có hiệu lực khi quay lại ứng dụng." : resultFeedback.text)

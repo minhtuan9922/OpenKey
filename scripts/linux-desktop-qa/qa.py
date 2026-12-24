@@ -4,11 +4,11 @@
 Run inside the desktop session, hands off keyboard and mouse:
     python3 scripts/linux-desktop-qa/qa.py [text-editor libreoffice chrome firefox vscode ptyxis]
 Needs ydotoold (socket $YDOTOOL_SOCKET or /run/user/$UID/.ydotool_socket), wl-clipboard,
-OpenKey selected with NativeDirect, and the GNOME extension openkey-app-identity enabled
+OpenKey selected (Fcitx5 edition: with NativeDirect; IBus edition: any Telex type), and the GNOME extension openkey-app-identity enabled
 (GetFocus is the focus guard). Each app runs in a new window with a temporary profile; keys are
 typed only while that app is focused (VS Code: a marker in the opened file proves the QA window).
 Results: printed, and results.json in the temporary directory. The per-app input method memory
-is restored afterwards.
+is restored afterwards, and so is a text clipboard.
 """
 import json, os, shutil, subprocess, sys, tempfile, time
 
@@ -78,6 +78,8 @@ def type_keys(target, text, mode="type", speed=40):
 
 def clipboard_text(target):
     guard(target)
+    if IBUS:  # End finishes the underlined word: wl-copy takes the focus, and GTK drops a preedit then
+        key(107); time.sleep(0.2)
     subprocess.run(["wl-copy", "--clear"], env=ENV)
     key(29, 30); time.sleep(0.2); key(29, 46); time.sleep(0.5)  # Ctrl+A, Ctrl+C
     out = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, env=ENV, timeout=5).stdout
@@ -103,10 +105,37 @@ def wait_focus(app, before, timeout=25, same_ok=False):
     raise FocusLost(f"{app} window never got focus (now {focus()})")
 
 
-def im_ensure():
-    if subprocess.run(["fcitx5-remote", "-n"], capture_output=True, text=True).stdout.strip() != "openkey":
-        subprocess.run(["fcitx5-remote", "-o"]); time.sleep(0.3)
+def ibus_call(method, *args):
+    return subprocess.run(["gdbus", "call", "--session", "--timeout", "3", "--dest", "org.openkey.IBus", "--object-path",
+                           "/controller", "--method", "org.openkey.IBus.Controller1." + method, *args],
+                          capture_output=True, text=True).stdout.strip()
+
+
+# The two editions cannot run together, so whichever answers is the one under test.
+IBUS = ibus_call("CurrentInputMethod") != ""
+
+
+def im_current():
+    if IBUS:
+        # State 2: Vietnamese is on and an application context uses this engine.
+        return "openkey" if ibus_call("State") == "(2,)" else ibus_call("CurrentInputMethod").strip("(',)") + " (inactive)"
     return subprocess.run(["fcitx5-remote", "-n"], capture_output=True, text=True).stdout.strip()
+
+
+def im_set(on):
+    if IBUS: ibus_call("SetCurrentIM", "openkey" if on else "keyboard-us")
+    else: subprocess.run(["fcitx5-remote", "-o" if on else "-c"])
+
+
+def im_ensure():
+    if IBUS:
+        # GNOME owns the input source (per window, if so configured): switch it as a user
+        # does. An engine set behind its back is undone at the next focus change.
+        for _ in range(3):
+            if subprocess.run(["ibus", "engine"], capture_output=True, text=True).stdout.strip() == "openkey": break
+            key(125, 57); time.sleep(1.2)  # Super+Space
+    if im_current() != "openkey": im_set(True); time.sleep(0.3)
+    return im_current()
 
 
 def record(app, case, expected, actual, note=""):
@@ -155,7 +184,7 @@ def terminal_app(name, app_id, launch, recorder_mode, rec_out):
     try:
         target = wait_focus(app_id, before)
         time.sleep(2.0)
-        was = subprocess.run(["fcitx5-remote", "-n"], capture_output=True, text=True).stdout.strip()
+        was = im_current()
         im = im_ensure()
         if im != "openkey": record(name, "im", "openkey", im); return
         for label, keys, expected, mode, speed in CASES:
@@ -166,7 +195,7 @@ def terminal_app(name, app_id, launch, recorder_mode, rec_out):
             actual = eval(lines[-1][5:]) if len(lines) > n0 else ""
             record(name, label, expected, actual, recorder_mode)
         guard(target); key(29, 32)  # Ctrl+D ends the recorder
-        if was != "openkey": subprocess.run(["fcitx5-remote", "-c"])  # keep the user's remembered English
+        if was != "openkey": im_set(False)  # keep the user's remembered English
     except FocusLost as error:
         record(name, "focus", "ok", str(error))
     finally:
@@ -180,10 +209,14 @@ MEMORY = os.path.expanduser("~/.config/fcitx5/conf/openkey-app-memory.conf")
 
 def main(selected):
     # Focusing test windows and forcing OpenKey on rewrites the per-app memory: put it back afterwards.
-    saved = open(MEMORY).read() if os.path.exists(MEMORY) else None
+    saved = open(MEMORY).read() if os.path.exists(MEMORY) and not IBUS else None
+    if IBUS and "'RememberInputMethodPerApplication': <'True'>" in ibus_call("GetConfig", "openkey://config/addon"):
+        sys.exit("Turn off per-application memory first: this run would rewrite it.")
+    clip = subprocess.run(["wl-paste", "--no-newline", "--type", "text"], capture_output=True, env=ENV)
     try:
         run(selected)
     finally:
+        if clip.returncode == 0: subprocess.run(["wl-copy"], input=clip.stdout, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if saved is not None and open(MEMORY).read() != saved:
             open(MEMORY, "w").write(saved); subprocess.run(["fcitx5-remote", "-r"]); print("app memory restored")
 
@@ -225,12 +258,18 @@ def run(selected):
                   open(os.path.join(tmp, "vscode", "User", "settings.json"), "w"))
         cmd = ["code", f"--user-data-dir={tmp}/vscode", f"--extensions-dir={tmp}/vscode-ext", "--disable-extensions",
                "--new-window", "--skip-welcome", "--skip-release-notes", work, os.path.join(work, "a.txt")]
-        before = focus()
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        # GetFocus has no per-window id. Start from another application, so that focus
+        # arriving at VS Code comes from the new window and no key can reach the user's own.
+        start = focus()
+        spacer = subprocess.Popen(["gnome-text-editor", "--standalone", "--new-window"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        proc = None
         try:
-            # GetFocus has no per-window id: the marker text proves the QA window.
-            time.sleep(8)
-            target = wait_focus("com.microsoft.VSCode.desktop", before, timeout=40, same_ok=True)
+            before = wait_focus("org.gnome.TextEditor.desktop", start)
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            target = wait_focus("com.microsoft.VSCode.desktop", before, timeout=40)
+            time.sleep(6)
+            guard(target)
             time.sleep(2)
             target = focus()
             for attempt in range(4):
@@ -266,6 +305,7 @@ def run(selected):
         finally:
             # `code` hands the window to a detached main process: stop it by its profile path.
             subprocess.run(["pkill", "-f", "^/usr/share/code/code --user-data-dir=" + os.path.join(tmp, "vscode")])
+            spacer.terminate()
             time.sleep(3)
     if "ptyxis" in selected:
         rec_out = os.path.join(tmp, "ptyxis-rec.out")

@@ -83,4 +83,9 @@ if(OPENKEY_BUILD_SMOKE_TESTS)
         --config-file=${PROJECT_SOURCE_DIR}/Tests/fixtures/dbus/no-activation.conf -- $<TARGET_FILE:openkey_tray_tests>
         $<TARGET_FILE:openkey-service>)
     set_tests_properties(openkey_tray_tests PROPERTIES TIMEOUT 15)
+    if(OPENKEY_BUILD_IBUS)
+        # These tests mock Fcitx5; openkey_ibus_ui_tests covers the IBus engine.
+        get_property(openkey_service_test_names DIRECTORY PROPERTY TESTS)
+        set_property(TEST ${openkey_service_test_names} APPEND PROPERTY ENVIRONMENT "OPENKEY_BACKEND=fcitx5")
+    endif()
 endif()
