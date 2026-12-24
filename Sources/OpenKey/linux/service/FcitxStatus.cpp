@@ -1,5 +1,6 @@
 #include "FcitxStatus.h"
 #include "FcitxActions.h"
+#include "../Backend.h"
 #include <systemd/sd-bus.h>
 #include <memory>
 #include <utility>
@@ -7,7 +8,6 @@
 namespace openkey {
 namespace {
 constexpr const char* unifiedMethod = "openkey";
-constexpr const char* addonConfig = "fcitx://config/addon/openkey";
 }
 InputStatus classifyInput(int state, const std::string& method, const std::string& inputType) {
     if ((state != 1 && state != 2) || method.empty()) return InputStatus::Unknown;
@@ -61,7 +61,7 @@ Message call(sd_bus* bus, const char* destination, const char* path,
 }
 // Reads only the InputType leaf of the addon configuration.
 bool readInputType(sd_bus* bus, const char* owner, std::string& value) {
-    auto reply = call(bus, owner, "/controller", "org.fcitx.Fcitx.Controller1", "GetConfig", addonConfig);
+    auto reply = call(bus, owner, "/controller", backend().interface, "GetConfig", backend().addonUri);
     if (!reply || sd_bus_message_enter_container(reply.get(), 'v', "a{sv}") <= 0 ||
         sd_bus_message_enter_container(reply.get(), 'a', "{sv}") <= 0) return false;
     bool found = false;
@@ -85,11 +85,11 @@ bool readInputType(sd_bus* bus, const char* owner, std::string& value) {
 // Partial addon config patch: only InputType changes; other keys are kept.
 bool writeInputType(sd_bus* bus, const char* owner, const char* type) {
     sd_bus_message* raw = nullptr;
-    if (sd_bus_message_new_method_call(bus, &raw, owner, "/controller", "org.fcitx.Fcitx.Controller1", "SetConfig") < 0)
+    if (sd_bus_message_new_method_call(bus, &raw, owner, "/controller", backend().interface, "SetConfig") < 0)
         return false;
     Message request(raw, sd_bus_message_unref);
     if (sd_bus_message_set_auto_start(request.get(), 0) < 0 ||
-        sd_bus_message_append(request.get(), "s", addonConfig) < 0 ||
+        sd_bus_message_append(request.get(), "s", backend().addonUri) < 0 ||
         sd_bus_message_open_container(request.get(), 'v', "a{sv}") < 0 ||
         sd_bus_message_open_container(request.get(), 'a', "{sv}") < 0 ||
         sd_bus_message_append(request.get(), "{sv}", "InputType", "s", type) < 0 ||
@@ -103,7 +103,7 @@ bool writeInputType(sd_bus* bus, const char* owner, const char* type) {
     return result >= 0;
 }
 bool state(sd_bus* bus, const char* owner, int& value) {
-    auto reply = call(bus, owner, "/controller", "org.fcitx.Fcitx.Controller1", "State");
+    auto reply = call(bus, owner, "/controller", backend().interface, "State");
     return reply && sd_bus_message_has_signature(reply.get(), "i") > 0 &&
         sd_bus_message_read(reply.get(), "i", &value) > 0;
 }
@@ -116,14 +116,14 @@ InputStatus readFcitxStatus() {
     // Do not auto-activate Fcitx. Pin all controller calls to this unique owner
     // so a daemon replacement cannot mix replies from two processes.
     auto ownerReply = call(bus.get(), "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                           "org.freedesktop.DBus", "GetNameOwner", "org.fcitx.Fcitx5");
+                           "org.freedesktop.DBus", "GetNameOwner", backend().service);
     const char* owner = nullptr;
     if (!ownerReply || sd_bus_message_has_signature(ownerReply.get(), "s") <= 0 ||
         sd_bus_message_read(ownerReply.get(), "s", &owner) <= 0 || !owner || owner[0] != ':')
         return InputStatus::Unavailable;
     int before = 0, after = 0;
     if (!state(bus.get(), owner, before)) return InputStatus::Unknown;
-    auto methodReply = call(bus.get(), owner, "/controller", "org.fcitx.Fcitx.Controller1", "CurrentInputMethod");
+    auto methodReply = call(bus.get(), owner, "/controller", backend().interface, "CurrentInputMethod");
     const char* method = nullptr;
     if (!methodReply || sd_bus_message_has_signature(methodReply.get(), "s") <= 0 ||
         sd_bus_message_read(methodReply.get(), "s", &method) <= 0 || !method) return InputStatus::Unknown;
@@ -148,11 +148,11 @@ ActionResult switchFcitxInputMethod(InputMethod method) {
     Bus bus(raw, sd_bus_unref);
     if (connected < 0) return ActionResult::Unavailable;
     auto ownerReply = call(bus.get(), "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                           "org.freedesktop.DBus", "GetNameOwner", "org.fcitx.Fcitx5");
+                           "org.freedesktop.DBus", "GetNameOwner", backend().service);
     const char* owner = nullptr;
     if (!ownerReply || sd_bus_message_read(ownerReply.get(), "s", &owner) <= 0 || !owner || owner[0] != ':')
         return ActionResult::Unavailable;
-    constexpr const char* controller = "org.fcitx.Fcitx.Controller1";
+    const char* controller = backend().interface;
     auto groupReply = call(bus.get(), owner, "/controller", controller, "CurrentInputMethodGroup");
     const char* group = nullptr;
     if (!groupReply || sd_bus_message_read(groupReply.get(), "s", &group) <= 0 || !group || !*group)
@@ -180,7 +180,7 @@ ActionResult switchFcitxInputMethod(InputMethod method) {
     if (!check || sd_bus_message_read(check.get(), "s", &currentGroup) <= 0) return ActionResult::Failed;
     if (std::string(currentGroup) != group) return ActionResult::GroupChanged;
     auto ownerCheck = call(bus.get(), "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                           "org.freedesktop.DBus", "GetNameOwner", "org.fcitx.Fcitx5");
+                           "org.freedesktop.DBus", "GetNameOwner", backend().service);
     const char* currentOwner = nullptr;
     if (!ownerCheck || sd_bus_message_read(ownerCheck.get(), "s", &currentOwner) <= 0 ||
         std::string(currentOwner) != owner) return ActionResult::Unavailable;
@@ -202,29 +202,31 @@ ActionResult openFcitxConfiguration() {
     Bus bus(raw, sd_bus_unref);
     if (connected < 0) return ActionResult::Unavailable;
     auto ownerReply = call(bus.get(), "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                           "org.freedesktop.DBus", "GetNameOwner", "org.fcitx.Fcitx5");
+                           "org.freedesktop.DBus", "GetNameOwner", backend().service);
     const char* owner = nullptr;
     if (!ownerReply || sd_bus_message_read(ownerReply.get(), "s", &owner) <= 0 || !owner || owner[0] != ':')
         return ActionResult::Unavailable;
-    auto reply = call(bus.get(), owner, "/controller", "org.fcitx.Fcitx.Controller1", "Configure");
+    auto reply = call(bus.get(), owner, "/controller", backend().interface, "Configure");
     // A controller acknowledgement is not proof that the settings window opened.
     return reply && sd_bus_message_has_signature(reply.get(), "") > 0 ?
         ActionResult::ConfigurationRequested : ActionResult::Unconfirmed;
 }
 const char* actionLabel(ActionResult result) {
+    // Literals, since callers keep the pointer.
+    const bool ibus = std::string(backend().framework) == "IBus";
     switch (result) {
     case ActionResult::Busy: return "Đang xử lý yêu cầu…";
     case ActionResult::SettingsRequested: return "Đã gửi yêu cầu hiện cài đặt OpenKey";
     case ActionResult::SettingsUnavailable: return "Chưa mở được UI; kiểm tra cài đặt openkey-settings";
     case ActionResult::SettingsUnconfirmed: return "Chưa xác nhận mở UI; kiểm tra cửa sổ trước khi thử lại";
-    case ActionResult::Changed: return "Đã xác nhận kiểu gõ từ Fcitx5";
-    case ActionResult::ConfigurationRequested: return "Đã gửi yêu cầu mở cấu hình Fcitx5";
-    case ActionResult::Unavailable: return "Fcitx5 chưa chạy; không tự khởi động";
-    case ActionResult::NotConfigured: return "Thêm OpenKey vào nhóm Fcitx5 trước";
-    case ActionResult::GroupChanged: return "Nhóm Fcitx5 đã đổi; vui lòng chọn lại";
-    case ActionResult::Unconfirmed: return "Chưa xác nhận kết quả; kiểm tra Fcitx5 trước khi thử lại";
-    case ActionResult::Failed: return "Không thực hiện được yêu cầu Fcitx5";
-    default: return "Chọn kiểu gõ đã có trong nhóm Fcitx5";
+    case ActionResult::Changed: return ibus ? "Đã xác nhận kiểu gõ từ IBus" : "Đã xác nhận kiểu gõ từ Fcitx5";
+    case ActionResult::ConfigurationRequested: return ibus ? "Đã gửi yêu cầu mở cấu hình IBus" : "Đã gửi yêu cầu mở cấu hình Fcitx5";
+    case ActionResult::Unavailable: return ibus ? "Chưa chọn OpenKey trong nguồn nhập; bộ gõ chưa chạy" : "Fcitx5 chưa chạy; không tự khởi động";
+    case ActionResult::NotConfigured: return ibus ? "Thêm OpenKey vào nguồn nhập trước" : "Thêm OpenKey vào nhóm Fcitx5 trước";
+    case ActionResult::GroupChanged: return ibus ? "Nguồn nhập đã đổi; vui lòng chọn lại" : "Nhóm Fcitx5 đã đổi; vui lòng chọn lại";
+    case ActionResult::Unconfirmed: return ibus ? "Chưa xác nhận kết quả; kiểm tra IBus trước khi thử lại" : "Chưa xác nhận kết quả; kiểm tra Fcitx5 trước khi thử lại";
+    case ActionResult::Failed: return ibus ? "Không thực hiện được yêu cầu IBus" : "Không thực hiện được yêu cầu Fcitx5";
+    default: return ibus ? "Chọn kiểu gõ OpenKey" : "Chọn kiểu gõ đã có trong nhóm Fcitx5";
     }
 }
 bool FcitxActions::request(InputMethod method) {

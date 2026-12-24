@@ -64,6 +64,7 @@ bool InputConfigBackup::supported(const QVariantMap& patch, const QVariantMap& r
         if (!runtime.contains(it.key())) return false;
     }
     const auto style = patch.value("InputStyle").toString();
-    return (style != "CommitOnly" || runtime.value("CommitOnlySupported").toBool()) &&
+    return (style != "Direct" || runtime.value("DirectSupported").toBool()) &&
+        (style != "CommitOnly" || runtime.value("CommitOnlySupported").toBool()) &&
         (style != "NativeDirect" || runtime.value("NativeDirectSupported").toBool());
 }

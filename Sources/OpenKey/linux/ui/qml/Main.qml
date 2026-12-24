@@ -12,6 +12,7 @@ ApplicationWindow {
     minimumHeight: 560
     title: "OpenKey — Ubuntu (UI preview)"
     property int pageIndex: 0
+    property string inputFramework: "Fcitx5"
     property string themeMode: "system"
     property bool sidebarExpanded: true
     property var overviewModel: null
@@ -53,8 +54,9 @@ ApplicationWindow {
     readonly property string diagnostics: overviewModel ? overviewModel.diagnostics : "unknown"
     readonly property string inputLabel: ({telex: "OpenKey Telex", vni: "OpenKey VNI",
         "simple-telex1": "OpenKey Simple Telex 1", "simple-telex2": "OpenKey Simple Telex 2",
-        english: "Tiếng Anh (US)", inactive: "Fcitx5 chưa kích hoạt", other: "Bộ gõ khác",
-        unknown: "Chưa xác định", unavailable: "Không đọc được trạng thái Fcitx5"})[sampledInput] || "Chưa xác định"
+        english: "Tiếng Anh (US)", inactive: (ui.ibus ? "OpenKey chưa là nguồn nhập" :
+                "Fcitx5 chưa kích hoạt"), other: "Bộ gõ khác",
+        unknown: "Chưa xác định", unavailable: "Không đọc được trạng thái " + ui.framework})[sampledInput] || "Chưa xác định"
     readonly property string configLabel: configState === "read" ? "Đã đọc file người dùng" :
         configState === "missing" ? "Chưa có file người dùng" :
         configState === "not-read" ? "Chưa đọc cấu hình" :
@@ -76,12 +78,12 @@ ApplicationWindow {
     readonly property var descriptions: [
         "",
         "Kiểm tra chính tả, đặt dấu kiểu mới và Gõ nhanh Telex được kết nối khi addon hỗ trợ schema. Có tùy chọn phụ âm đầu/cuối và khôi phục từ sai tại boundary.",
-        "Đọc, sửa một hành động phím tắt Fcitx5 và sao lưu JSON. Không đăng ký phím tắt toàn hệ thống.",
+        "Đọc, sửa một hành động phím tắt " + ui.framework + " và sao lưu JSON. Không đăng ký phím tắt toàn hệ thống.",
         "Môi trường cửa sổ OpenKey, chế độ gõ chung và hướng dẫn tương thích. Quy tắc riêng dùng program ID chính xác do frontend cung cấp.",
-        "Chẩn đoán Direct đã hỗ trợ đọc và áp dụng qua Fcitx5. Có thêm đặt dấu tự do và phụ âm mở rộng Z F W J.",
-        "Quản lý bản nháp gõ tắt, nhập/xuất JSON và áp dụng qua API Fcitx5.",
+        "Chẩn đoán Direct đã hỗ trợ đọc và áp dụng qua " + ui.framework + ". Có thêm đặt dấu tự do và phụ âm mở rộng Z F W J.",
+        "Quản lý bản nháp gõ tắt, nhập/xuất JSON và áp dụng qua API " + ui.framework + ".",
         "Chuyển đổi thủ công: Unicode, VNI Windows, TCVN3 và CP1258. Không tự nhận diện bảng mã hoặc tự chuyển clipboard.",
-        "OpenKey cho Ubuntu — nền tảng giao diện v0.4 đang phát triển, chưa phải bản phát hành hoàn chỉnh.\n\nGiao diện Qt Quick/QML lấy bố cục điều hướng từ phiên bản Windows. Bộ gõ Fcitx5 và dịch vụ tray vẫn hoạt động độc lập."
+        "OpenKey cho Ubuntu — nền tảng giao diện v0.4 đang phát triển, chưa phải bản phát hành hoàn chỉnh.\n\nGiao diện Qt Quick/QML lấy bố cục điều hướng từ phiên bản Windows. Bộ gõ " + ui.framework + " và dịch vụ tray vẫn hoạt động độc lập."
     ]
     function selectPage(index) {
         if (index < 0 || index >= pages.length || index !== Math.floor(index))
@@ -120,6 +122,7 @@ ApplicationWindow {
     SystemPalette { id: systemPalette; colorGroup: SystemPalette.Active }
     UiPalette {
         id: ui
+        framework: root.inputFramework
         dark: root.themeMode === "dark" ||
               (root.themeMode === "system" && systemPalette.window.hslLightness < 0.5)
     }
@@ -280,7 +283,7 @@ ApplicationWindow {
                         uiPalette: ui
                         heading: "Giao diện Ubuntu đang phát triển"
                         badge: "Bản xem trước"
-                        description: "Trang Tổng quan đọc trạng thái và cấu hình đã lưu. Bạn có thể đổi chế độ gõ qua Fcitx5; trang Nâng cao có chẩn đoán Direct, trang Chính tả có hai quy tắc đặt dấu khi addon hỗ trợ. Giao diện không tự khởi động daemon."
+                        description: "Trang Tổng quan đọc trạng thái và cấu hình đã lưu. Bạn có thể đổi chế độ gõ qua " + ui.framework + "; trang Nâng cao có chẩn đoán Direct, trang Chính tả có hai quy tắc đặt dấu khi addon hỗ trợ. Giao diện không tự khởi động daemon."
                     }
                     InputMethodSettings {
                         visible: root.pageIndex === 0
@@ -305,7 +308,8 @@ ApplicationWindow {
                         controller: root.configController
                         settingKey: "UseGnomeApplicationIdentity"
                         heading: "Nhận diện ứng dụng GNOME"
-                        description: "Dùng extension OpenKey Application Identity để phân biệt app khi Fcitx5 chỉ báo gnome-shell. Cần bật Ghi nhớ bộ gõ theo ứng dụng ở trên và cài/bật extension riêng. Mặc định tắt; chưa xác nhận focus thì bỏ qua. Không đọc tiêu đề hoặc nội dung cửa sổ. Cần addon alpha.52."
+                        description: (ui.ibus ? "Dùng extension OpenKey Application Identity để phân biệt app khi IBus chỉ báo gnome-shell. Cần bật Ghi nhớ bộ gõ theo ứng dụng ở trên và cài/bật extension riêng. Mặc định tắt; chưa xác nhận focus thì bỏ qua. Không đọc tiêu đề hoặc nội dung cửa sổ." :
+                "Dùng extension OpenKey Application Identity để phân biệt app khi Fcitx5 chỉ báo gnome-shell. Cần bật Ghi nhớ bộ gõ theo ứng dụng ở trên và cài/bật extension riêng. Mặc định tắt; chưa xác nhận focus thì bỏ qua. Không đọc tiêu đề hoặc nội dung cửa sổ. Cần addon alpha.52.")
                     }
                     ApplicationMemorySettings {
                         visible: root.pageIndex === 3
@@ -355,7 +359,7 @@ ApplicationWindow {
                                  "Nguồn: context gần nhất do service quan sát, không phải trạng thái riêng của ô đang gõ. Bảng mã chưa được truy vấn." :
                                  root.serviceState === "disabled" ? "Đang xem trước offline, chưa truy vấn service." :
                                  root.serviceState === "connecting" ? "Đang đọc trạng thái từ service…" :
-                                 "Không lấy được phản hồi hợp lệ từ service. Giao diện không tự khởi động service hoặc Fcitx5.")
+                                 "Không lấy được phản hồi hợp lệ từ service. Giao diện không tự khởi động service hoặc " + ui.framework + ".")
                         }
                         InfoCard {
                             Layout.fillWidth: true
@@ -367,7 +371,8 @@ ApplicationWindow {
                             badge: "Chỉ đọc"
                             description: root.styleLabel + "\n" + root.configLabel +
                                 "\nDiagnostics: " + (root.diagnostics === "enabled" ? "Bật" : root.diagnostics === "disabled" ? "Tắt" : "Chưa xác định") +
-                                "\n\nKhông xác nhận Fcitx5 đã nạp file này. Direct vẫn có thể fallback Preedit tùy ứng dụng."
+                                (ui.ibus ? "\n\nKhông xác nhận bộ gõ đã nạp file này." :
+                "\n\nKhông xác nhận Fcitx5 đã nạp file này. Direct vẫn có thể fallback Preedit tùy ứng dụng.")
                         }
                     }
                     InfoCard {
@@ -376,7 +381,7 @@ ApplicationWindow {
                         uiPalette: ui
                         heading: "Trạng thái tích hợp"
                         badge: "Tích hợp một phần"
-                        description: "Fcitx5 và icon tray hoạt động độc lập. Đóng cửa sổ không dừng bộ gõ. Nút Áp dụng gửi đúng một thiết lập qua Fcitx5 rồi đọc lại runtime. Các trang chưa có backend được ghi rõ."
+                        description: ui.framework + " và icon tray hoạt động độc lập. Đóng cửa sổ không dừng bộ gõ. Nút Áp dụng gửi đúng một thiết lập qua " + ui.framework + " rồi đọc lại runtime. Các trang chưa có backend được ghi rõ."
                     }
                     ApplicationSettings {
                         visible: root.pageIndex === 3

@@ -31,7 +31,7 @@ Pane {
         return controller.runtimeAdvanced[settingKey] || ""
     }
     readonly property string value: runtimeValue()
-    ConfigFeedback { id: feedback; result: card.controller !== null ? card.controller.result : "offline" }
+    ConfigFeedback { id: feedback; framework: card.uiPalette.framework; result: card.controller !== null ? card.controller.result : "offline" }
     function syncPicker() {
         if (!picker) return
         // Read the controller directly: the changed signal can arrive before

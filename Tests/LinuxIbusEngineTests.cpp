@@ -1,0 +1,381 @@
+// Types through a real (private) ibus-daemon as an application would. The
+// document model applies commits, native keys and IBus's own focus-out commit.
+#include <ibus.h>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+void require(bool condition, const std::string& message) {
+    if (!condition) throw std::runtime_error(message);
+}
+template <typename Predicate> bool waitFor(Predicate predicate, int milliseconds = 3000) {
+    const auto deadline = g_get_monotonic_time() + milliseconds * 1000;
+    while (!predicate()) {
+        if (g_get_monotonic_time() > deadline) return false;
+        if (!g_main_context_iteration(nullptr, FALSE)) g_usleep(1000);
+    }
+    return true;
+}
+void settle(int milliseconds = 60) { waitFor([] { return false; }, milliseconds); }
+
+class Client {
+public:
+    Client(IBusBus* bus, const char* name) : context_(ibus_bus_create_input_context(bus, name)) {
+        require(context_, "Cannot create an input context");
+        ibus_input_context_set_capabilities(context_, IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_FOCUS);
+        g_signal_connect(context_, "commit-text", G_CALLBACK(+[](IBusInputContext*, IBusText* text, Client* self) {
+            self->document += ibus_text_get_text(text);
+            ++self->commits;
+        }), this);
+        g_signal_connect(context_, "update-preedit-text", G_CALLBACK(+[](IBusInputContext*, IBusText* text, guint cursor, gboolean visible, Client* self) {
+            self->preedit = visible ? ibus_text_get_text(text) : "";
+            self->cursor = cursor;
+            const auto* attributes = ibus_text_get_attributes(text);
+            const auto* first = attributes ? ibus_attr_list_get(const_cast<IBusAttrList*>(attributes), 0) : nullptr;
+            self->underlined = first && ibus_attribute_get_attr_type(const_cast<IBusAttribute*>(first)) == IBUS_ATTR_TYPE_UNDERLINE;
+        }), this);
+        g_signal_connect(context_, "hide-preedit-text", G_CALLBACK(+[](IBusInputContext*, Client* self) { self->preedit.clear(); }), this);
+    }
+    ~Client() { ibus_proxy_destroy(IBUS_PROXY(context_)); g_object_unref(context_); }
+    void focus() { ibus_input_context_focus_in(context_); settle(); }
+    void blur() { ibus_input_context_focus_out(context_); settle(); }
+    void reset() { ibus_input_context_reset(context_); settle(); }
+    void contentType(guint purpose, guint hints) { ibus_input_context_set_content_type(context_, purpose, hints); settle(); }
+    bool press(guint keyval, guint state = 0) {
+        const bool handled = ibus_input_context_process_key_event(context_, keyval, 0, state);
+        settle(8);
+        if (!handled && !(state & (IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_RELEASE_MASK))) native(keyval);
+        return handled;
+    }
+    bool key(guint keyval, guint state = 0) {
+        const bool handled = press(keyval, state);
+        press(keyval, state | IBUS_RELEASE_MASK);
+        return handled;
+    }
+    void type(const std::string& text) {
+        for (const char ch : text) key(ch == '\n' ? guint{IBUS_KEY_Return} : static_cast<guint>(ch));
+    }
+    void expect(const std::string& doc, const std::string& underline, const std::string& what) {
+        settle(20);
+        require(document == doc && preedit == underline,
+            what + ": document '" + document + "' preedit '" + preedit + "', expected '" + doc + "' '" + underline + "'");
+    }
+    void clear() { document.clear(); commits = 0; }
+    std::string document, preedit;
+    guint cursor = 0;
+    int commits = 0;
+    bool underlined = false;
+private:
+    void native(guint keyval) {
+        if (keyval == IBUS_KEY_BackSpace) {
+            while (!document.empty() && (static_cast<unsigned char>(document.back()) & 0xC0) == 0x80) document.pop_back();
+            if (!document.empty()) document.pop_back();
+        } else if (keyval == IBUS_KEY_Return) document += '\n';
+        else if (keyval >= 32 && keyval < 127) document += static_cast<char>(keyval);
+    }
+    IBusInputContext* context_;
+};
+
+constexpr const char* addon = "openkey://config/addon";
+constexpr const char* global = "openkey://config/global";
+constexpr const char* memory = "openkey://config/application-memory";
+class Settings {
+public:
+    Settings() : bus_(g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr)) {}
+    GVariant* call(const char* method, GVariant* arguments = nullptr, bool mayFail = false) {
+        GError* error = nullptr;
+        auto* reply = g_dbus_connection_call_sync(bus_, "org.openkey.IBus", "/controller", "org.openkey.IBus.Controller1",
+            method, arguments, nullptr, G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &error);
+        const std::string message = error ? error->message : "";
+        g_clear_error(&error);
+        require(reply || mayFail, std::string(method) + ": " + message);
+        settle();
+        return reply;
+    }
+    bool set(const char* uri, const std::string& dictionary) {
+        auto* value = g_variant_parse(G_VARIANT_TYPE_VARDICT, dictionary.c_str(), nullptr, nullptr, nullptr);
+        require(value, "Bad test dictionary " + dictionary);
+        return call("SetConfig", g_variant_new("(sv)", uri, value), true) != nullptr;
+    }
+    std::string get(const char* uri, const char* key) {
+        GVariant* values = nullptr;
+        g_variant_get_child(call("GetConfig", g_variant_new("(s)", uri)), 0, "v", &values);
+        const char* value = nullptr;
+        require(g_variant_lookup(values, key, "&s", &value), std::string("Missing option ") + key);
+        return value;
+    }
+    void select(const char* method) { call("SetCurrentIM", g_variant_new("(s)", method)); }
+    std::string method() { const char* v; g_variant_get(call("CurrentInputMethod"), "(&s)", &v); return v; }
+    int state() { int v; g_variant_get(call("State"), "(i)", &v); return v; }
+    GDBusConnection* bus() const { return bus_; }
+private:
+    GDBusConnection* bus_;
+};
+
+// Stand-in for the GNOME extension.
+struct Shell {
+    explicit Shell(GDBusConnection* bus) : bus(bus) {
+        static const GDBusInterfaceVTable table{[](GDBusConnection*, const char*, const char*, const char*, const char*,
+            GVariant*, GDBusMethodInvocation* invocation, gpointer data) {
+                auto& self = *static_cast<Shell*>(data);
+                g_dbus_method_invocation_return_value(invocation, g_variant_new("(ssu)", self.app.c_str(),
+                    "01234567-89ab-cdef-0123-456789abcdef", self.serial));
+            }, nullptr, nullptr, {}};
+        auto* node = g_dbus_node_info_new_for_xml("<node><interface name='org.openkey.FocusedApplication1'><method name='GetFocus'>"
+            "<arg type='s' direction='out'/><arg type='s' direction='out'/><arg type='u' direction='out'/></method>"
+            "<signal name='Changed'/></interface></node>", nullptr);
+        require(g_dbus_connection_register_object(bus, "/org/openkey/FocusedApplication", node->interfaces[0], &table, this, nullptr, nullptr), "Shell object");
+        g_bus_own_name_on_connection(bus, "org.gnome.Shell", G_BUS_NAME_OWNER_FLAGS_NONE, nullptr, nullptr, nullptr, nullptr);
+        settle();
+    }
+    void move(const char* id) {
+        app = id; ++serial;
+        g_dbus_connection_emit_signal(bus, nullptr, "/org/openkey/FocusedApplication", "org.openkey.FocusedApplication1", "Changed", nullptr, nullptr);
+    }
+    GDBusConnection* bus;
+    std::string app;
+    guint serial = 1;
+};
+
+void typing(IBusBus* bus, Settings& settings) {
+    Client app(bus, "gtk4-im:editor");
+    app.focus();
+    app.type("tieengs");
+    app.expect("", "tiếng", "Telex preedit");
+    require(app.underlined && app.cursor == 5, "The word must be underlined with the caret after it");
+    app.type(" vieejt");
+    app.expect("tiếng ", "việt", "Space commits, then passes through");
+    app.type("\n");
+    app.expect("tiếng việt\n", "", "Enter commits before the native key");
+    require(app.commits == 2, "Each word must be committed once");
+
+    app.clear();
+    app.type("chaof, banj.");
+    app.expect("chào, bạn.", "", "Punctuation");
+
+    app.clear();
+    app.type("tieengs");
+    app.key(IBUS_KEY_BackSpace);
+    app.expect("", "tiến", "Backspace edits the word");
+    for (int i = 0; i < 4; ++i) app.key(IBUS_KEY_BackSpace);
+    app.expect("", "", "Backspace empties the word");
+    app.type("a ");
+    require(!app.key(IBUS_KEY_BackSpace) && app.document == "a", "Backspace is native without a word");
+
+    app.clear();
+    app.type("vieejt");
+    require(app.key(IBUS_KEY_Escape), "Escape is consumed while typing");
+    app.expect("", "", "Escape drops the word");
+    require(!app.key(IBUS_KEY_Escape), "Escape is native without a word");
+
+    app.type("vieejt");
+    require(!app.key('a', IBUS_CONTROL_MASK), "Shortcuts are native");
+    app.expect("việt", "", "A shortcut commits first");
+
+    app.clear();
+    app.press(IBUS_KEY_Shift_L);
+    app.press('D', IBUS_SHIFT_MASK);
+    app.press('D', IBUS_SHIFT_MASK | IBUS_RELEASE_MASK);
+    app.press(IBUS_KEY_Shift_L, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK);
+    app.type("dax ");
+    app.expect("Đã ", "", "Shift alone must not end the word");
+
+    for (const guint modifier : {guint{IBUS_KEY_Super_L}, guint{IBUS_KEY_Alt_L}, guint{IBUS_KEY_Control_L}}) {
+        app.clear();
+        app.type("vieejt");
+        require(!app.press(modifier), "A lone modifier stays native");
+        app.expect("việt", "", "Super, Alt and Ctrl finish the word before the focus can move");
+        app.press(modifier, IBUS_RELEASE_MASK);
+    }
+
+    // IBus commits the underlined word itself on focus-out and reset.
+    app.clear();
+    app.type("vieejt");
+    app.blur();
+    require(app.document == "việt" && app.commits == 1, "Focus-out must keep the word exactly once, got '" + app.document + "'");
+    app.focus();
+    app.clear();
+    app.type("vieejt");
+    app.reset();
+    require(app.document == "việt" && app.commits == 1, "Reset must keep the word exactly once, got '" + app.document + "'");
+    app.type("s");
+    app.expect("việt", "s", "A reset starts a new word");
+    app.key(IBUS_KEY_Escape);
+
+    // Moving between two contexts never carries a word over.
+    app.clear();
+    {
+        Client other(bus, "gtk4-im:other");
+        app.type("vieejt");
+        app.blur();
+        other.focus();
+        other.type("nam ");
+        require(app.document == "việt" && other.document == "nam ", "Words must stay in their context");
+        other.blur();
+    }
+    app.focus();
+    require(settings.state() == 2, "Destroying another context must keep OpenKey active");
+
+    app.clear();
+    app.contentType(IBUS_INPUT_PURPOSE_PASSWORD, 0);
+    app.type("tieengs ");
+    app.expect("tieengs ", "", "Password fields are bypassed");
+    app.contentType(IBUS_INPUT_PURPOSE_FREE_FORM, 0);
+    app.type("tieengs ");
+    app.expect("tieengs tiếng ", "", "Typing resumes after a password field");
+    app.contentType(IBUS_INPUT_PURPOSE_FREE_FORM, IBUS_INPUT_HINT_PRIVATE);
+    app.clear();
+    app.type("tieengs ");
+    app.expect("tieengs ", "", "Private fields are bypassed");
+    app.contentType(IBUS_INPUT_PURPOSE_FREE_FORM, 0);
+    app.blur();
+}
+
+void configuration(IBusBus* bus, Settings& settings) {
+    Client app(bus, "gtk4-im:editor");
+    app.focus();
+    require(settings.set(addon, "{'InputType': <'VNI'>}") && settings.get(addon, "InputType") == "VNI", "VNI not applied");
+    app.type("tie6ng1 vie6t5 ");
+    app.expect("tiếng việt ", "", "VNI");
+
+    app.clear();
+    app.type("vie6t5");
+    require(settings.set(addon, "{'InputType': <'Telex'>}"), "Telex not applied");
+    app.expect("việt", "", "Changing the method commits the word");
+
+    require(!settings.set(addon, "{'InputStyle': <'NativeDirect'>}") && settings.get(addon, "InputStyle") == "Preedit",
+        "A style this engine lacks must be rejected");
+    require(!settings.set(addon, "{'QuickTelex': <'True'>, 'CheckSpelling': <'maybe'>}") &&
+        settings.get(addon, "QuickTelex") == "False", "A bad patch must change nothing");
+    require(!settings.set(addon, "{'Unknown': <'True'>}"), "Unknown options must be rejected");
+
+    // vn -> Việt Nam
+    require(settings.set(addon, "{'MacrosEnabled': <'True'>, 'MacroTable': <'766e:5669e1bb8774204e616d;'>}"), "Macros not applied");
+    app.clear();
+    app.type("vn vn\n vn,");
+    app.expect("Việt Nam Việt Nam\n vn,", "", "Macros expand at Space and Enter only");
+    require(settings.set(addon, "{'MacrosEnabled': <'False'>}"), "Macros not disabled");
+    app.clear();
+    app.type("vn ");
+    app.expect("vn ", "", "Disabled macros");
+
+    require(settings.set(addon, "{'QuickTelex': <'True'>}"), "Quick Telex not applied");
+    app.clear();
+    app.type("cco ");
+    app.expect("cho ", "", "Quick Telex");
+    require(settings.set(addon, "{'QuickTelex': <'False'>, 'QuickEndConsonant': <'True'>}"), "Quick end consonant not applied");
+    app.clear();
+    app.type("tag ");
+    app.expect("tang ", "", "Quick end consonant at Space");
+    require(settings.set(addon, "{'QuickEndConsonant': <'False'>}"), "Reset quick end consonant");
+    app.blur();
+}
+
+void hotkeys(IBusBus* bus, Settings& settings) {
+    Client app(bus, "gtk4-im:editor");
+    app.focus();
+    app.type("vieejt");
+    require(app.key(IBUS_KEY_space, IBUS_CONTROL_MASK), "Control+space must be consumed");
+    app.expect("việt", "", "Switching commits the word");
+    require(settings.method() == "keyboard-us" && settings.state() == 1, "English not reported");
+    app.clear();
+    app.type("tieengs ");
+    app.expect("tieengs ", "", "English is native");
+    app.key(IBUS_KEY_space, IBUS_CONTROL_MASK);
+    require(settings.method() == "openkey" && settings.state() == 2, "Vietnamese not reported");
+
+    require(settings.set(global, "{'Hotkey': <{'AltTriggerKeys': <{'0': <'Shift_L'>}>, 'DeactivateKeys': <{'0': <'Alt+e'>}>}>}"), "Hotkeys not applied");
+    app.press(IBUS_KEY_Shift_L);
+    app.press(IBUS_KEY_Shift_L, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK);
+    require(settings.method() == "keyboard-us", "Shift alone must toggle");
+    app.press(IBUS_KEY_Shift_L);
+    app.key('A', IBUS_SHIFT_MASK);
+    app.press(IBUS_KEY_Shift_L, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK);
+    require(settings.method() == "keyboard-us", "Shift with a letter must not toggle");
+    settings.select("openkey");
+    require(settings.method() == "openkey", "Selecting OpenKey");
+    require(app.key('e', IBUS_MOD1_MASK) && settings.method() == "keyboard-us", "Deactivate key");
+    require(!app.key('e', IBUS_MOD1_MASK), "Deactivate must pass through when already English");
+    require(!settings.set(global, "{'Hotkey': <{'TriggerKeys': <{'0': <'Control+nosuchkey'>}>}>}"), "Unknown key names must be rejected");
+    require(settings.set(global, "{'Hotkey': <{'AltTriggerKeys': <''>, 'DeactivateKeys': <''>}>}"), "Hotkeys not cleared");
+    settings.select("openkey");
+    app.blur();
+}
+
+void applicationMemory(IBusBus* bus, Settings& settings) {
+    Client editor(bus, "gtk4-im:editor"), terminal(bus, "gtk4-im:terminal");
+    require(settings.set(addon, "{'RememberInputMethodPerApplication': <'True'>}"), "Memory not enabled");
+    editor.focus();
+    require(settings.get(memory, "CurrentApplication") == "gtk4-im:editor", "Focused application not identified");
+    editor.blur();
+    terminal.focus();
+    settings.select("keyboard-us");
+    terminal.blur();
+    editor.focus();
+    require(settings.method() == "openkey", "The editor must return to Vietnamese");
+    require(settings.set(addon, "{'InputType': <'VNI'>}"), "VNI for the editor");
+    editor.blur();
+    terminal.focus();
+    require(settings.method() == "keyboard-us", "The terminal must return to English");
+    terminal.blur();
+    const auto entries = settings.get(memory, "Entries");
+    require(!settings.set(memory, "{'Entries': <''>, 'ExpectedEntries': <'stale'>}") && settings.get(memory, "Entries") == entries,
+        "A stale table must not be overwritten");
+    require(settings.set(memory, "{'Entries': <''>, 'ExpectedEntries': <'" + entries + "'>}") && settings.get(memory, "Entries").empty(),
+        "The table must be cleared");
+
+    // GNOME reports every application as gnome-shell; the extension names it.
+    require(settings.set(addon, "{'InputType': <'Telex'>, 'UseGnomeApplicationIdentity': <'True'>}"), "GNOME identity not enabled");
+    Shell shell(settings.bus());
+    Client gnome(bus, "gnome-shell");
+    shell.move("firefox.desktop");
+    gnome.focus();
+    require(waitFor([&] { return settings.get(memory, "CurrentApplication") == "gnome:firefox.desktop"; }), "GNOME application not identified");
+    require(settings.get(memory, "IdentityStatus") == "connected", "GNOME identity status");
+    settings.select("openkey");
+    gnome.blur();
+    shell.move("terminal.desktop");
+    gnome.focus();
+    require(waitFor([&] { return settings.get(memory, "CurrentApplication") == "gnome:terminal.desktop"; }), "Second GNOME application");
+    settings.select("keyboard-us");
+    gnome.blur();
+    shell.move("firefox.desktop");
+    gnome.focus();
+    require(waitFor([&] { return settings.method() == "openkey"; }), "Firefox must return to Vietnamese");
+    gnome.type("tieengs ");
+    gnome.expect("tiếng ", "", "Typing under GNOME");
+    gnome.blur();
+    require(settings.set(addon, "{'RememberInputMethodPerApplication': <'False'>, 'UseGnomeApplicationIdentity': <'False'>}"), "Memory not disabled");
+}
+}
+
+int main() {
+    try {
+        ibus_init();
+        IBusBus* bus = ibus_bus_new();
+        require(waitFor([&] { return ibus_bus_is_connected(bus); }), "No private ibus-daemon");
+        require(ibus_bus_set_global_engine(bus, "openkey"), "Cannot activate OpenKey");
+        Settings settings;
+        require(waitFor([&] {
+            auto* reply = g_dbus_connection_call_sync(settings.bus(), "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                "org.freedesktop.DBus", "NameHasOwner", g_variant_new("(s)", "org.openkey.IBus"), nullptr,
+                G_DBUS_CALL_FLAGS_NONE, 1000, nullptr, nullptr);
+            gboolean owned = FALSE;
+            if (reply) g_variant_get(reply, "(b)", &owned);
+            return owned;
+        }), "The engine did not publish its settings interface");
+        typing(bus, settings);
+        std::cout << "typing PASS\n";
+        configuration(bus, settings);
+        std::cout << "configuration PASS\n";
+        hotkeys(bus, settings);
+        std::cout << "hotkeys PASS\n";
+        applicationMemory(bus, settings);
+        std::cout << "application memory PASS\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "FAILED: " << error.what() << '\n';
+        return 1;
+    }
+}

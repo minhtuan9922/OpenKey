@@ -1,4 +1,5 @@
 #include "TrayItem.h"
+#include "../Backend.h"
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -95,20 +96,21 @@ int menuFields(sd_bus_message* reply, int id, const std::string& title, ActionRe
     int result = sd_bus_message_open_container(reply, 'a', "{sv}");
     if (id != 0 && validMenuId(id) && result >= 0) {
         const char* text = title.c_str();
+        const bool ibus = !std::strcmp(backend().framework, "IBus");
         if (id == quitMenuId) text = "Thoát tray OpenKey (giữ bộ gõ)";
         else if (id == 910) text = "Chuyển sang Telex";
         else if (id == 911) text = "Chuyển sang VNI";
         else if (id == 912) text = "Chuyển sang Simple Telex 1";
         else if (id == 913) text = "Chuyển sang Simple Telex 2";
         else if (id == englishMenuId) text = "Chuyển sang tiếng Anh (US)";
-        else if (id == configurationMenuId) text = "Cấu hình bộ gõ Fcitx5…";
+        else if (id == configurationMenuId) text = ibus ? "Cấu hình nguồn nhập IBus…" : "Cấu hình bộ gõ Fcitx5…";
         else if (id == settingsMenuId) text = "Cài đặt OpenKey…";
         else if (id == 990) text = "Cấu hình gõ tắt…";
         else if (id == 980) text = "Công cụ chuyển mã…";
         else if (id == 1010) text = "Giới thiệu OpenKey";
         else if (id == 2) text = actionLabel(action);
         else if (id == 3) text = hotkeyHint(session, hotkey);
-        else if (id == 4) text = "Đổi phím tắt trong cấu hình Fcitx5";
+        else if (id == 4) text = ibus ? "Đổi phím tắt trong Cài đặt OpenKey" : "Đổi phím tắt trong cấu hình Fcitx5";
         result = sd_bus_message_open_container(reply, 'e', "sv");
         if (result >= 0) result = sd_bus_message_append(reply, "s", "label");
         if (result >= 0) result = sd_bus_message_open_container(reply, 'v', "s");
@@ -205,7 +207,7 @@ int TrayItem::property(sd_bus*, const char*, const char*, const char* property,
         if (result >= 0) result = sd_bus_message_append(reply, "s", "");
         if (result >= 0) result = emptyPixmaps(reply);
         if (result >= 0) result = sd_bus_message_append(reply, "ss", self.title().c_str(),
-            "Input status indicator. Quit stops only the tray, not Fcitx5.");
+            "Input status indicator. Quit stops only the tray, not the input method.");
         return result < 0 ? result : sd_bus_message_close_container(reply);
     }
     const char* value = "";

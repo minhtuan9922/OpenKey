@@ -11,7 +11,7 @@ Pane {
     readonly property bool busy: controller !== null && controller.busy
     readonly property string runtimeDiagnostics: controller !== null ? controller.runtimeDiagnostics : ""
     readonly property string requestedValue: picker.currentIndex === 1 ? "True" : "False"
-    ConfigFeedback { id: feedback; result: card.controller !== null ? card.controller.result : "offline" }
+    ConfigFeedback { id: feedback; framework: card.uiPalette.framework; result: card.controller !== null ? card.controller.result : "offline" }
     function syncPicker() {
         if (!picker) return
         if (controller !== null && controller.ready)

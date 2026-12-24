@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+    <name>org.freedesktop.IBus.OpenKey</name>
+    <description>OpenKey Vietnamese input method</description>
+    <exec>@OPENKEY_IBUS_ENGINE@ --ibus</exec>
+    <version>@PROJECT_VERSION@</version>
+    <author>OpenKey contributors</author>
+    <license>GPL</license>
+    <homepage>https://github.com/minhtuan9922/OpenKey</homepage>
+    <textdomain>openkey</textdomain>
+    <engines>
+        <engine>
+            <name>openkey</name>
+            <longname>OpenKey</longname>
+            <description>OpenKey: Telex, VNI, Simple Telex</description>
+            <language>vi</language>
+            <license>GPL</license>
+            <author>OpenKey contributors</author>
+            <icon>preferences-desktop-keyboard</icon>
+            <layout>default</layout>
+            <symbol>VI</symbol>
+            <icon_prop_key>InputMode</icon_prop_key>
+            <setup>openkey-settings</setup>
+            <rank>1</rank>
+        </engine>
+    </engines>
+</component>

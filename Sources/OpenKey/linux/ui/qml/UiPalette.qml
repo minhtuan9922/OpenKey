@@ -3,6 +3,9 @@ import QtQuick
 QtObject {
     objectName: "uiPalette"
     property bool dark: false
+    // Input-method framework this build controls: "Fcitx5" or "IBus".
+    property string framework: "Fcitx5"
+    readonly property bool ibus: framework === "IBus"
     readonly property color page: dark ? "#202020" : "#f3f3f3"
     readonly property color sidebar: dark ? "#181818" : "#eeeeee"
     readonly property color card: dark ? "#2b2b2b" : "#ffffff"

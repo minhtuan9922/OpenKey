@@ -17,7 +17,7 @@ ColumnLayout {
         description: "Phiên bản nguồn UI: " + (page.info !== null ? page.info.sourceVersion : "Chưa xác định") +
             "\nQt khi biên dịch: " + (page.info !== null ? page.info.qtBuildVersion : "Chưa xác định") +
             "\nQt đang chạy: " + (page.info !== null ? page.info.qtRuntimeVersion : "Chưa xác định") +
-            "\n\nĐây là thông tin binary giao diện, không phải phiên bản addon Fcitx5 đang nạp. Không suy ra alpha.11 đang chạy chỉ vì UI có Gõ nhanh Telex. Bộ gõ và tray hoạt động độc lập; đóng UI không dừng chúng."
+            "\n\nĐây là thông tin binary giao diện, không phải phiên bản addon " + page.uiPalette.framework + " đang nạp. Không suy ra alpha.11 đang chạy chỉ vì UI có Gõ nhanh Telex. Bộ gõ và tray hoạt động độc lập; đóng UI không dừng chúng."
     }
     InfoCard {
         objectName: "aboutCreditsCard"
@@ -25,7 +25,7 @@ ColumnLayout {
         uiPalette: page.uiPalette
         heading: "Tác giả và phạm vi"
         badge: "Mã nguồn mở"
-        description: "Engine OpenKey gốc: Mai Vũ Tuyên. Bản fork bổ sung tích hợp Linux/Fcitx5 và giao diện Qt Quick theo bố cục Windows. Bản Ubuntu vẫn đang phát triển, chưa tương đương toàn bộ chức năng Windows.\n\nKhông có kiểm tra/tải cập nhật tự động trên trang này. Không gửi cấu hình, diagnostics hoặc nội dung đang gõ lên mạng."
+        description: "Engine OpenKey gốc: Mai Vũ Tuyên. Bản fork bổ sung tích hợp Linux/" + page.uiPalette.framework + " và giao diện Qt Quick theo bố cục Windows. Bản Ubuntu vẫn đang phát triển, chưa tương đương toàn bộ chức năng Windows.\n\nKhông có kiểm tra/tải cập nhật tự động trên trang này. Không gửi cấu hình, diagnostics hoặc nội dung đang gõ lên mạng."
     }
     Pane {
         Layout.fillWidth: true

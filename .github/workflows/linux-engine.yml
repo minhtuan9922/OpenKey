@@ -32,6 +32,39 @@ jobs:
       - name: Test
         run: ctest --test-dir build/linux --output-on-failure
 
+  ibus:
+    name: IBus edition / Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: offscreen
+      QT_QUICK_BACKEND: software
+      QT_IM_MODULE: compose
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools and IBus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build \
+            ibus libibus-1.0-dev libsystemd-dev qt6-base-dev qt6-declarative-dev \
+            qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-layouts qml6-module-qtquick-window \
+            qml6-module-qtquick-templates qml6-module-qtqml-workerscript qml6-module-qtquick-dialogs \
+            qml6-module-qt-labs-folderlistmodel \
+            dbus-daemon dbus-bin fonts-dejavu-core
+
+      - name: Configure
+        run: |
+          cmake -S . -B build/linux-ibus -G Ninja -DOPENKEY_WARNINGS_AS_ERRORS=ON \
+            -DOPENKEY_BUILD_IBUS=ON -DOPENKEY_BUILD_UI=ON -DOPENKEY_BUILD_SERVICE=ON
+
+      - name: Build
+        run: cmake --build build/linux-ibus --parallel 2
+
+      - name: Test engine on a private ibus-daemon, UI and tray
+        run: ctest --test-dir build/linux-ibus --parallel 2 --output-on-failure
+
   package-deb:
     runs-on: ubuntu-24.04
     steps:

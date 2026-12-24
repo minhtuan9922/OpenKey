@@ -47,7 +47,7 @@ Pane {
         }
         Label {
             Layout.fillWidth: true
-            text: "Phím tắt Fcitx5"
+            text: "Phím tắt " + card.uiPalette.framework
             wrapMode: Text.Wrap
             color: card.uiPalette.text
             font.pixelSize: card.uiPalette.headingSize
@@ -55,7 +55,8 @@ Pane {
         }
         Label {
             Layout.fillWidth: true
-            text: "Đọc cấu hình runtime của Fcitx5, dùng chung cho các bộ gõ; không phải phím tắt riêng của OpenKey. Các tên phím giữ nguyên theo Fcitx5."
+            text: (card.uiPalette.ibus ? "Phím tắt của OpenKey khi OpenKey đang là nguồn nhập. Bật/tắt và chuyển tạm thời đều đổi Việt/Anh; hai hành động chuyển nhóm được lưu nhưng không có tác dụng. Phím chuyển nguồn nhập của GNOME đặt trong Cài đặt hệ thống." :
+                "Đọc cấu hình runtime của Fcitx5, dùng chung cho các bộ gõ; không phải phím tắt riêng của OpenKey. Các tên phím giữ nguyên theo Fcitx5.")
             wrapMode: Text.Wrap
             color: card.uiPalette.muted
             font.pixelSize: card.uiPalette.bodySize
@@ -70,7 +71,7 @@ Pane {
         Label {
             objectName: "hotkeyFeedback"
             Layout.fillWidth: true
-            text: card.state === "ready" ? "Đã đọc cấu hình runtime; không xác nhận phím tắt đã được desktop hoặc ứng dụng chuyển tới Fcitx5." :
+            text: card.state === "ready" ? "Đã đọc cấu hình runtime; không xác nhận phím tắt đã được desktop hoặc ứng dụng chuyển tới " + card.uiPalette.framework + "." :
                 card.state === "applying" ? "Đang áp dụng và đọc lại…" :
                 card.state === "invalid" ? "Tên phím không hợp lệ hoặc vượt giới hạn; chưa gửi thay đổi." :
                 card.state === "duplicate" ? "Phím bị trùng với hành động khác; chưa gửi thay đổi. Đọc lại trước khi sửa tiếp." :
@@ -79,7 +80,7 @@ Pane {
                 card.state === "loading" ? "Đang đọc phím tắt…" :
                 card.state === "offline" ? "Đang offline; không đọc cấu hình phím tắt." :
                 card.state === "error" ? "Không đọc được cấu hình/schema phím tắt tương thích. Không dùng giá trị mặc định thay thế." :
-                "Không kết nối được Fcitx5 đang chạy. Giao diện không tự khởi động bộ gõ; bạn có thể Đọc lại."
+                "Không kết nối được " + card.uiPalette.framework + " đang chạy. Giao diện không tự khởi động bộ gõ; bạn có thể Đọc lại."
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: card.uiPalette.muted
@@ -88,7 +89,7 @@ Pane {
         }
         Label {
             Layout.fillWidth: true; wrapMode: Text.Wrap; color: card.uiPalette.muted
-            text: "Sửa một hành động mỗi lần. Mỗi dòng là một tổ hợp, tối đa 8 dòng; để trống để bỏ gán. Dùng tên Fcitx5 như Control+space, Shift+Alt+v, F6, Shift_L. Không tự bắt phím toàn hệ thống."
+            text: "Sửa một hành động mỗi lần. Mỗi dòng là một tổ hợp, tối đa 8 dòng; để trống để bỏ gán. Dùng tên " + card.uiPalette.framework + " như Control+space, Shift+Alt+v, F6, Shift_L. Không tự bắt phím toàn hệ thống."
         }
         SettingsComboBox {
             id: editField
@@ -194,7 +195,8 @@ Pane {
         }
         Label {
             Layout.fillWidth: true
-            text: "Muốn thay đổi: mở menu tray → Cấu hình bộ gõ Fcitx5… → Global Options. Chuyển tạm thời phụ thuộc trạng thái kích hoạt trước đó; chuyển nhóm không đồng nghĩa EN/VI hoặc Telex/VNI. GNOME/Wayland hay ứng dụng có thể giữ phím tắt trước Fcitx5. Chỉ nút Áp dụng ghi cấu hình Fcitx5. Kiểm tra/đọc lại trước ghi và xác nhận runtime sau ghi; không đăng ký phím toàn cục hoặc bắt phím bạn gõ."
+            text: (card.uiPalette.ibus ? "GNOME/Wayland hay ứng dụng có thể giữ phím tắt trước OpenKey. Chỉ nút Áp dụng ghi cấu hình. Kiểm tra/đọc lại trước ghi và xác nhận runtime sau ghi; không đăng ký phím toàn cục." :
+                "Muốn thay đổi: mở menu tray → Cấu hình bộ gõ Fcitx5… → Global Options. Chuyển tạm thời phụ thuộc trạng thái kích hoạt trước đó; chuyển nhóm không đồng nghĩa EN/VI hoặc Telex/VNI. GNOME/Wayland hay ứng dụng có thể giữ phím tắt trước Fcitx5. Chỉ nút Áp dụng ghi cấu hình Fcitx5. Kiểm tra/đọc lại trước ghi và xác nhận runtime sau ghi; không đăng ký phím toàn cục hoặc bắt phím bạn gõ.")
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: card.uiPalette.muted

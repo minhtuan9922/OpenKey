@@ -1,4 +1,5 @@
 #include "HotkeyOverview.h"
+#include "../Backend.h"
 
 #include <QDBusArgument>
 #include <QDBusPendingCallWatcher>
@@ -12,7 +13,8 @@
 #include <utility>
 
 namespace {
-const QString service = QStringLiteral("org.fcitx.Fcitx5");
+const QString service = openkey::backend().service;
+const QString globalConfig = openkey::backend().globalUri;
 const QStringList fields = {
     QStringLiteral("TriggerKeys"), QStringLiteral("AltTriggerKeys"),
     QStringLiteral("ActivateKeys"), QStringLiteral("DeactivateKeys"),
@@ -66,10 +68,10 @@ void HotkeyOverview::finish(const QString& state, const QVariantMap& shortcuts) 
 void HotkeyOverview::call(const QString& destination, bool resolve, Callback callback) {
     auto message = QDBusMessage::createMethodCall(destination,
         resolve ? "/org/freedesktop/DBus" : "/controller",
-        resolve ? "org.freedesktop.DBus" : "org.fcitx.Fcitx.Controller1",
+        resolve ? "org.freedesktop.DBus" : openkey::backend().interface,
         resolve ? "GetNameOwner" : "GetConfig");
     message.setAutoStartService(false);
-    message.setArguments({resolve ? service : QStringLiteral("fcitx://config/global")});
+    message.setArguments({resolve ? service : globalConfig});
     const auto generation = generation_;
     auto* pending = new QDBusPendingCallWatcher(bus_.asyncCall(message, 1500), this);
     connect(pending, &QDBusPendingCallWatcher::finished, this,
@@ -196,9 +198,9 @@ bool conflicts(const QVariantMap& shortcuts, const QString& field, const QString
 }
 }
 void HotkeyOverview::write(const QString& owner, const QVariantMap& patch, Callback callback) {
-    auto request = QDBusMessage::createMethodCall(owner, "/controller", "org.fcitx.Fcitx.Controller1", "SetConfig");
+    auto request = QDBusMessage::createMethodCall(owner, "/controller", openkey::backend().interface, "SetConfig");
     request.setAutoStartService(false);
-    request.setArguments({QString("fcitx://config/global"), QVariant::fromValue(QDBusVariant(patch))});
+    request.setArguments({globalConfig, QVariant::fromValue(QDBusVariant(patch))});
     const auto generation = generation_;
     auto* pending = new QDBusPendingCallWatcher(bus_.asyncCall(request, 1500), this);
     connect(pending, &QDBusPendingCallWatcher::finished, this, [this, pending, generation, callback = std::move(callback)] {

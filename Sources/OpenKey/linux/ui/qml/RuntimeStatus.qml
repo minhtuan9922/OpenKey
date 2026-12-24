@@ -22,7 +22,7 @@ Pane {
         serviceState === "connected" && configState === "read" &&
         ["telex", "vni", "simple-telex1", "simple-telex2", "english", "inactive", "other"].indexOf(inputState) >= 0 ?
         "Có dữ liệu từ các nguồn" : "Chưa xác nhận đầy đủ"
-    ConfigFeedback { id: runtimeFeedback; result: card.result }
+    ConfigFeedback { id: runtimeFeedback; framework: card.uiPalette.framework; result: card.result }
     readonly property string serviceText: ({
         disabled: "Chưa truy vấn service trong phiên xem trước.",
         connecting: "Đang chờ phản hồi service…",
@@ -35,7 +35,7 @@ Pane {
         telex: "OpenKey Telex", vni: "OpenKey VNI", english: "English (US)",
         inactive: "Input method chưa active ở mẫu đã nhận", other: "Input method khác",
         unknown: "Service chưa xác định được input method",
-        unavailable: "Service chưa lấy được trạng thái Fcitx5"
+        unavailable: "Service chưa lấy được trạng thái " + card.uiPalette.framework
     })[inputState] || "Mẫu input method chưa xác định."
     readonly property string savedText: ({
         "not-read": "Chưa đọc file cấu hình.",
@@ -47,8 +47,8 @@ Pane {
     readonly property string guidance: busy ? "Chờ thao tác cấu hình kết thúc; không tự gửi lại thay đổi." :
         result === "unconfirmed" ? "Thay đổi có thể đã áp dụng. Chỉ Đọc lại để đối chiếu, không tự Apply lại." :
         result === "conflict" ? "Cấu hình đã đổi ở nơi khác. Đọc lại trước khi chọn và Áp dụng lại có chủ đích." :
-        result === "unsupported" ? "Kiểm tra phiên bản addon đang nạp; giao diện không tự nâng cấp hoặc restart Fcitx5." :
-        warning ? "Nhấn Đọc lại trạng thái để đối chiếu. Kiểm tra service/Fcitx5 hoặc file cấu hình riêng; giao diện không tự sửa lỗi." :
+        result === "unsupported" ? "Kiểm tra phiên bản addon đang nạp; giao diện không tự nâng cấp hoặc restart " + card.uiPalette.framework + "." :
+        warning ? "Nhấn Đọc lại trạng thái để đối chiếu. Kiểm tra service/" + card.uiPalette.framework + " hoặc file cấu hình riêng; giao diện không tự sửa lỗi." :
         "Sau khi đổi cấu hình, kiểm thử gõ trong ứng dụng đích; dữ liệu ở đây không xác nhận Direct, gợi ý code hay lưu bền."
     padding: uiPalette.cardPadding
     background: Rectangle {

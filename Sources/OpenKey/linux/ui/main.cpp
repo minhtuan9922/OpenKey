@@ -1,5 +1,6 @@
-// Config writes only on explicit Apply through the fixed Fcitx D-Bus API.
+// Config writes only on explicit Apply through the fixed D-Bus API of openkey::backend().
 #include "SettingsOverview.h"
+#include "../Backend.h"
 #include "SettingsController.h"
 #include "ApplicationMemoryController.h"
 #include "SettingsActivation.h"
@@ -72,7 +73,7 @@ int main(int argc, char** argv) {
     }
     SettingsOverview overview(qEnvironmentVariable("XDG_RUNTIME_DIR"),
         QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation))
-            .filePath("fcitx5/conf/openkey.conf"));
+            .filePath(openkey::backend().configFile));
     std::unique_ptr<SettingsController> controller;
     std::unique_ptr<ApplicationMemoryController> applicationMemory;
     std::unique_ptr<HotkeyOverview> hotkeys;
@@ -104,6 +105,7 @@ int main(int argc, char** argv) {
         [&](const QList<QQmlError>&) { warnings = true; });
     engine.setInitialProperties({{"themeMode", parser.isSet("theme") || !preferences ? parser.value("theme") : preferences->themeMode()},
                                  {"sidebarExpanded", preferences ? preferences->sidebarExpanded() : true},
+                                 {"inputFramework", QString(openkey::backend().framework)},
                                  {"uiPreferences", QVariant::fromValue(preferences.get())},
                                  {"pageIndex", pages.indexOf(parser.value("page"))},
                                  {"overviewModel", QVariant::fromValue(&overview)},

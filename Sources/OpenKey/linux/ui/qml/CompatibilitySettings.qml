@@ -72,6 +72,6 @@ ColumnLayout {
         uiPalette: page.uiPalette
         heading: "Phạm vi áp dụng và kiểm thử"
         badge: "Tích hợp một phần"
-        description: "Chế độ chung áp dụng cho Telex/VNI/Simple Telex. Quy tắc theo ứng dụng bên dưới có thể ghi đè khi program ID khớp chính xác. Chỉ nhấn Áp dụng khi đã gõ xong từ; không tự chuyển EN/VI hoặc restart Fcitx5.\n\nSau khi đổi, thử đặt dấu, Backspace, xóa Space để sửa tiếp, gợi ý code, Tab/Enter nhận completion, undo/redo và đổi focus. Trong code cần nguyên trạng, chuyển English theo phím/menu Fcitx5. Không tự nhận diện backend hoặc suy đoán app từ gnome-shell."
+        description: "Chế độ chung áp dụng cho Telex/VNI/Simple Telex. Quy tắc theo ứng dụng bên dưới có thể ghi đè khi program ID khớp chính xác. Chỉ nhấn Áp dụng khi đã gõ xong từ; không tự chuyển EN/VI hoặc restart " + page.uiPalette.framework + ".\n\nSau khi đổi, thử đặt dấu, Backspace, xóa Space để sửa tiếp, gợi ý code, Tab/Enter nhận completion, undo/redo và đổi focus. Trong code cần nguyên trạng, chuyển English theo phím/menu " + page.uiPalette.framework + ". Không tự nhận diện backend hoặc suy đoán app từ gnome-shell."
     }
 }
