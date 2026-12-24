@@ -11,6 +11,7 @@ namespace {
 openkey::Application* application = nullptr;
 constexpr const char* englishKey = "InputMethod/English";
 constexpr const char* settingsKey = "OpenKeySettings";
+constexpr guint hiddenText = 1 << 12; // IBUS_INPUT_HINT_HIDDEN_TEXT, named since IBus 1.5.34
 
 // One IBus engine object. Its composition ends with the focus: IBus commits the
 // underlined text itself then (preedit mode COMMIT), so it is never sent twice.
@@ -49,7 +50,7 @@ public:
     void reset() { session_.clear(); }
     void contentType(guint purpose, guint hints) {
         const bool sensitive = purpose == IBUS_INPUT_PURPOSE_PASSWORD || purpose == IBUS_INPUT_PURPOSE_PIN ||
-            (hints & (IBUS_INPUT_HINT_PRIVATE | IBUS_INPUT_HINT_HIDDEN_TEXT));
+            (hints & (IBUS_INPUT_HINT_PRIVATE | hiddenText));
         if (sensitive == sensitive_) return;
         sensitive_ = sensitive;
         if (application->settings().enabled("DirectDiagnostics"))
