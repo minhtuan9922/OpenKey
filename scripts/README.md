@@ -67,6 +67,10 @@ windows with temporary profiles and types only while the expected app is focused
 IBus edition only: `python3 scripts/linux-desktop-qa/ibus.py [super tray memory]`
 checks the Super key, the tray menu and per-application memory.
 
+Typing into real applications in a hidden GNOME session, away from the desktop
+(IBus edition; apps: gtk terminal chrome omnibox firefox code code-kitty writer):
+`bash scripts/linux-ibus-lab/session.sh <ibus-engine-openkey> <app> [Preedit|Direct]`
+
 It builds/tests addon + service + settings, packages the GNOME extension,
 then verifies the extracted payload. Install using `sudo apt install ./file.deb`
 so APT resolves runtime libraries; maintainer scripts never download packages.

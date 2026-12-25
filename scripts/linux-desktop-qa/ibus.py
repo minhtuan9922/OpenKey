@@ -12,7 +12,17 @@ import qa
 ADDON, MEMORY = "openkey://config/addon", "openkey://config/application-memory"
 EDITOR, WRITER = "org.gnome.TextEditor.desktop", "libreoffice-writer.desktop"
 KEPT = ("InputType", "RememberInputMethodPerApplication", "UseGnomeApplicationIdentity")
+GLOBAL = "openkey://config/global"
+CODES = {"control": 29, "shift": 42, "alt": 56, "super": 125, "space": 57, "shift_l": 42, "control_l": 29, "alt_l": 56, "shift_r": 54}
 results, started = [], []
+
+
+def toggle(target):
+    """Press the user's own key for switching between Vietnamese and English."""
+    keys = re.search(r"'TriggerKeys': <\{'0': <'([^']+)'", qa.ibus_call("GetConfig", GLOBAL))
+    names = keys.group(1).lower().split("+") if keys else []
+    if not names or any(name not in CODES for name in names): raise RuntimeError(f"Cannot press the switching key {names}")
+    qa.guard(target); qa.key(*[CODES[name] for name in names]); time.sleep(1.2)
 
 
 def config(uri, name):
@@ -85,8 +95,8 @@ def tray():
     click(920); check("tray: English", target, "tieengs", "tieengs", english=True)
     click(910)
     for english in (True, False):
-        qa.guard(target); qa.key(29, 57); time.sleep(1.2)  # Ctrl+Space, the default toggle
-        check("Ctrl+Space: " + ("off" if english else "on"), target, "tieengs", "tieengs" if english else "tiếng", english)
+        toggle(target)
+        check("switching key: " + ("off" if english else "on"), target, "tieengs", "tieengs" if english else "tiếng", english)
     qa.clear(target)
     running = lambda: set(subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", "^/usr/bin/openkey-settings"],
                                          capture_output=True, text=True).stdout.split())
@@ -118,13 +128,13 @@ def memory(tmp):
 
     editor()
     writer = start(WRITER, ["libreoffice", "--writer", "--norestore", "--nologo", f"-env:UserInstallation=file://{tmp}/lo"], 40)
-    identified(WRITER); qa.guard(writer); qa.key(29, 57); time.sleep(1)
+    identified(WRITER); toggle(writer)
     check("memory: Writer set to English", writer, "tieengs", "tieengs", english=True)
     check("memory: Editor still Vietnamese", target := switch(EDITOR), "tieengs", "tiếng")
     identified(EDITOR); configure(ADDON, InputType="VNI"); time.sleep(0.5)
     check("memory: Editor set to VNI", target, "tie6ng1", "tiếng")
     check("memory: Writer back to English", writer := switch(WRITER), "tieengs", "tieengs", english=True)
-    identified(WRITER); qa.guard(writer); qa.key(29, 57); time.sleep(0.5); configure(ADDON, InputType="Telex"); time.sleep(0.5)
+    identified(WRITER); toggle(writer); configure(ADDON, InputType="Telex"); time.sleep(0.5)
     check("memory: Writer set to Telex", writer, "tieengs", "tiếng")
     check("memory: Editor back to VNI", switch(EDITOR), "tie6ng1", "tiếng")
     check("memory: Writer back to Telex", switch(WRITER), "tieengs", "tiếng")
