@@ -30,6 +30,11 @@ public:
 
     const InputSettings& settings() const { return settings_; }
     bool vietnamese() const { return vietnamese_; }
+    // The focused application, once known: IBus's client name, or on GNOME the
+    // extension's "gnome:<desktop id>".
+    const std::string& identity() const { return identity_; }
+    // Whether the focused application is typed in without an underline.
+    bool direct() const;
     bool engaged() const { return !enabled_.empty(); }
     Hotkeys& hotkeys() { return hotkeys_; }
     GnomeFocus& gnome() { return gnome_; }
@@ -59,6 +64,8 @@ private:
     void changed();
     bool remembers() const { return settings_.enabled("RememberInputMethodPerApplication"); }
     bool usesBridge(EngineView* view) const;
+    bool remembersBridge() const { return remembers() && settings_.enabled("UseGnomeApplicationIdentity"); }
+    bool styled() const; // the style depends on the application
     void identify(bool restore);
     void restoreFor(const std::string& key);
     void rememberChoice();
@@ -71,6 +78,7 @@ private:
     bool vietnamese_ = true;
     std::set<EngineView*> enabled_;
     EngineView* focused_ = nullptr;
+    std::string identity_;
     std::string key_;     // identified focused application
     std::string lastKey_; // the last one, for a choice made from a panel menu
     bool restorePending_ = false;

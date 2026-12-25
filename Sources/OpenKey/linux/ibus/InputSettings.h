@@ -62,7 +62,7 @@ public:
         using Kind = OptionSpec::Kind;
         static const std::vector<OptionSpec> specs{
             {"InputType", Kind::Enum, "Kiểu gõ / Typing method", "Telex", {"Telex", "VNI", "SimpleTelex1", "SimpleTelex2"}},
-            {"InputStyle", Kind::Enum, "Chế độ gõ / Input style", "Preedit", {"Preedit"}},
+            {"InputStyle", Kind::Enum, "Chế độ gõ / Input style", "Preedit", {"Preedit", "Direct"}},
             {"DirectDiagnostics", Kind::Boolean, "Diagnostics (no text content)", "False", {}},
             {"RememberInputMethodPerApplication", Kind::Boolean, "Ghi nhớ bộ gõ theo ứng dụng", "False", {}},
             {"UseGnomeApplicationIdentity", Kind::Boolean, "Nhận diện ứng dụng qua extension GNOME", "False", {}},
@@ -99,19 +99,20 @@ public:
     void load(const KeyValues& stored) {
         *this = InputSettings();
         for (const auto& [key, value] : stored) if (valid(key, value)) values_[key] = value;
-        parseMacros();
+        parseTables();
     }
     // From the UI: one bad entry rejects the whole patch.
     bool patch(const KeyValues& changes) {
         for (const auto& [key, value] : changes) if (!valid(key, value)) return false;
         for (const auto& [key, value] : changes) values_[key] = value;
-        parseMacros();
+        parseTables();
         return true;
     }
     const KeyValues& values() const { return values_; }
     const std::string& value(const std::string& key) const { return values_.at(key); }
     bool enabled(const std::string& key) const { return value(key) == "True"; }
     const MacroTable::Entries& macros() const { return macros_; }
+    const ApplicationRules::Entries& rules() const { return rules_; }
     const TypingMethod& method() const {
         for (const auto& method : typingMethods()) if (value("InputType") == method.value) return method;
         return typingMethods().front();
@@ -122,11 +123,14 @@ public:
             enabled("QuickEndConsonant"), enabled("RestoreWrongSpelling")};
     }
 private:
-    void parseMacros() {
+    void parseTables() {
+        rules_.clear();
+        ApplicationRules::parse(value("ApplicationRules"), rules_);
         macros_.clear();
         if (enabled("MacrosEnabled")) MacroTable::parse(value("MacroTable"), macros_);
     }
     KeyValues values_;
+    ApplicationRules::Entries rules_;
     MacroTable::Entries macros_; // empty while macros are off
 };
 }

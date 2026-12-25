@@ -83,7 +83,8 @@ def clipboard_text(target):
     subprocess.run(["wl-copy", "--clear"], env=ENV)
     key(29, 30); time.sleep(0.2); key(29, 46); time.sleep(0.5)  # Ctrl+A, Ctrl+C
     out = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, env=ENV, timeout=5).stdout
-    if not out:  # first copy after launch can race the clipboard owner; read once more
+    for _ in range(2):  # a copy can race the clipboard owner; read again
+        if out: break
         time.sleep(0.5); key(29, 46); time.sleep(0.8)
         out = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, env=ENV, timeout=5).stdout
     return out

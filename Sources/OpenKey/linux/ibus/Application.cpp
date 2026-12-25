@@ -14,6 +14,7 @@ Application::Application(std::string configDirectory)
           // move arrived after focus-in and voided that request. Ask again;
           // restore only if the first request never completed.
           key_.clear();
+          identity_.clear();
           if (focused_ && usesBridge(focused_)) identify(restorePending_);
       }) {
     settings_.load(readKeyValues(directory_ + "/" + settingsFile));
@@ -48,19 +49,30 @@ void Application::changed() {
 }
 
 bool Application::usesBridge(EngineView* view) const {
-    return remembers() && settings_.enabled("UseGnomeApplicationIdentity") && !view->sensitive() &&
-        view->program() == "gnome-shell";
+    return (remembersBridge() || styled()) && !view->sensitive() && view->program() == "gnome-shell";
+}
+bool Application::styled() const {
+    return settings_.value("InputStyle") == "Direct" || !settings_.value("ApplicationRules").empty();
+}
+bool Application::direct() const {
+    const auto rule = settings_.rules().find(identity_);
+    const auto& style = rule == settings_.rules().end() ? settings_.value("InputStyle") : rule->second;
+    // Rules shared with the Fcitx5 edition may name its other styles.
+    return style == "Direct" || style == "NativeDirect";
 }
 void Application::focusIn(EngineView* view) {
     gnome_.cancel();
     key_.clear();
+    identity_.clear();
     keysAtFocus_ = keys_;
     restorePending_ = choicePending_ = false;
     // No text field: the application left behind keeps its claim on a choice.
     focused_ = view->placeholder() ? nullptr : view;
     if (!focused_) return;
-    if (!remembers() || view->sensitive()) return;
+    if (view->sensitive()) return;
     if (ApplicationRules::identifiable(view->program())) {
+        identity_ = view->program();
+        if (!remembers()) return;
         key_ = view->program();
         restoreFor(key_);
     } else if (usesBridge(view)) {
@@ -73,11 +85,14 @@ void Application::focusOut(EngineView* view) {
     gnome_.cancel();
     focused_ = nullptr;
     key_.clear();
+    identity_.clear();
     restorePending_ = choicePending_ = false;
 }
 void Application::identify(bool restore) {
     gnome_.resolve([this, restore](const std::string& key) {
         if (!focused_ || key.empty()) return;
+        identity_ = key;
+        if (!remembersBridge()) return;
         key_ = lastKey_ = key;
         const bool first = restore && restorePending_;
         restorePending_ = false;
@@ -108,7 +123,7 @@ void Application::rememberChoice() {
     if (!remembers()) return;
     // Opening a panel menu can take the focus away first.
     const auto& key = key_.empty() && !focused_ ? lastKey_ : key_;
-    choicePending_ = key.empty() && focused_ && usesBridge(focused_);
+    choicePending_ = key.empty() && focused_ && remembersBridge() && usesBridge(focused_);
     if (!key.empty() && memory_.remember(key, token())) save(memoryFile, {{"Entries", memory_.encode()}});
 }
 
@@ -127,7 +142,8 @@ bool Application::patchSettings(const KeyValues& changes) {
     if (!save(settingsFile, next.values())) return false;
     const bool typeChanged = next.value("InputType") != settings_.value("InputType");
     const auto identity = [](const InputSettings& s) {
-        return s.value("RememberInputMethodPerApplication") + s.value("UseGnomeApplicationIdentity");
+        return s.value("RememberInputMethodPerApplication") + s.value("UseGnomeApplicationIdentity") +
+            s.value("InputStyle") + (s.value("ApplicationRules").empty() ? "" : "rules");
     };
     const bool identityChanged = identity(next) != identity(settings_);
     finishWords(); // with the old rules
@@ -147,7 +163,7 @@ bool Application::setHotkeys(const std::map<std::string, Hotkeys::Keys>& changes
 
 std::string Application::memoryApplication() const { return remembers() ? key_ : std::string(); }
 std::string Application::memoryStatus() const {
-    return remembers() && settings_.enabled("UseGnomeApplicationIdentity") ? gnome_.status() : "disabled";
+    return remembersBridge() ? gnome_.status() : "disabled";
 }
 bool Application::replaceMemory(const std::string& expected, const std::string& entries) {
     ApplicationMemory next;

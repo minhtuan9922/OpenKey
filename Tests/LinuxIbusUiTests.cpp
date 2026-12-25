@@ -24,12 +24,19 @@ private slots:
         controller.reload();
         QTRY_COMPARE(controller.result(), "loaded");
         QCOMPARE(controller.runtimeStyle(), "Preedit");
-        QVERIFY(!controller.directSupported() && !controller.commitOnlySupported() && !controller.nativeDirectSupported());
+        QVERIFY(controller.directSupported() && !controller.commitOnlySupported() && !controller.nativeDirectSupported());
         QVERIFY(controller.spellingSupported() && controller.quickTelexSupported() && controller.macrosSupported() &&
             controller.applicationRulesSupported());
         QCOMPARE(controller.runtimeAdvanced().size(), 7);
-        controller.apply("Direct");
+        controller.apply("CommitOnly");
         QCOMPARE(controller.result(), "unsupported");
+        for (const char* style : {"Direct", "Preedit"}) {
+            controller.reload();
+            QTRY_VERIFY(controller.ready());
+            controller.apply(style);
+            QTRY_COMPARE(controller.result(), "confirmed");
+            QCOMPARE(controller.runtimeStyle(), style);
+        }
         controller.reload();
         QTRY_VERIFY(controller.ready());
         controller.applyQuickTelex("True");

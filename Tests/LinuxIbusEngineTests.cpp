@@ -1,5 +1,6 @@
 // Types through a real (private) ibus-daemon as an application would. The
 // document model applies commits, native keys and IBus's own focus-out commit.
+#include <algorithm>
 #include <ibus.h>
 #include <iostream>
 #include <stdexcept>
@@ -23,12 +24,33 @@ void settle(int milliseconds = 60) { waitFor([] { return false; }, milliseconds)
 
 class Client {
 public:
-    Client(IBusBus* bus, const char* name) : context_(ibus_bus_create_input_context(bus, name)) {
+    // An editor reports the text before its cursor; a terminal takes DEL.
+    enum class Kind { Plain, Editor, Terminal, CodeTerminal };
+    Client(IBusBus* bus, const char* name, Kind kind = Kind::Plain) : context_(ibus_bus_create_input_context(bus, name)), kind_(kind) {
         require(context_, "Cannot create an input context");
-        ibus_input_context_set_capabilities(context_, IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_FOCUS);
+        const bool surrounding = kind == Kind::Editor || kind == Kind::CodeTerminal;
+        ibus_input_context_set_capabilities(context_, IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_FOCUS | (surrounding ? IBUS_CAP_SURROUNDING_TEXT : 0));
+        g_signal_connect(context_, "delete-surrounding-text", G_CALLBACK(+[](IBusInputContext*, gint offset, guint count, Client* self) {
+            require(offset == -static_cast<gint>(count), "Only text before the cursor may be deleted");
+            ++self->deletions;
+            if (self->kind_ == Kind::CodeTerminal) return; // never reaches the shell
+            if (self->repeatsReports && g_get_monotonic_time() - self->reportedAt_ < 4000) return; // measured with the old text: refused
+            if (self->loseDeletions) { --self->loseDeletions; return; }
+            for (guint i = 0; i < count; ++i) self->eraseLast();
+            self->report();
+        }), this);
         g_signal_connect(context_, "commit-text", G_CALLBACK(+[](IBusInputContext*, IBusText* text, Client* self) {
-            self->document += ibus_text_get_text(text);
+            const char* committed = ibus_text_get_text(text);
+            const auto now = g_get_monotonic_time();
+            self->closest = std::min(self->closest, now - std::exchange(self->committedAt_, now));
+            if (self->kind_ == Kind::CodeTerminal && g_utf8_strlen(committed, -1) > 1) require(!self->nativeDown_, "xterm.js drops this commit");
+            const bool terminal = self->kind_ == Kind::Terminal || self->kind_ == Kind::CodeTerminal;
+            for (const char* at = committed; *at; ++at) {
+                if (terminal && *at == 127) self->eraseLast();
+                else self->document += *at;
+            }
             ++self->commits;
+            self->report();
         }), this);
         g_signal_connect(context_, "update-preedit-text", G_CALLBACK(+[](IBusInputContext*, IBusText* text, guint cursor, gboolean visible, Client* self) {
             self->preedit = visible ? ibus_text_get_text(text) : "";
@@ -39,14 +61,42 @@ public:
         }), this);
         g_signal_connect(context_, "hide-preedit-text", G_CALLBACK(+[](IBusInputContext*, Client* self) { self->preedit.clear(); }), this);
     }
-    ~Client() { ibus_proxy_destroy(IBUS_PROXY(context_)); g_object_unref(context_); }
-    void focus() { ibus_input_context_focus_in(context_); settle(); }
+    ~Client() { if (repeating_) g_source_remove(repeating_); ibus_proxy_destroy(IBUS_PROXY(context_)); g_object_unref(context_); }
+    void focus() {
+        ibus_input_context_focus_in(context_);
+        settle();
+        report();
+        settle();
+    }
+    // What the application says about the text before its cursor.
+    void report() {
+        if (!reporting || (kind_ != Kind::Editor && kind_ != Kind::CodeTerminal)) return;
+        const auto text = kind_ == Kind::Editor ? document : std::string();
+        tell(text);
+        const auto old = std::exchange(reported_, text);
+        if (!repeatsReports || repeating_) return;
+        reportedAt_ = g_get_monotonic_time();
+        repeated_ = old;
+        repeating_ = g_timeout_add(1, [](gpointer data) -> gboolean {
+            auto& self = *static_cast<Client*>(data);
+            self.repeating_ = 0;
+            self.tell(self.repeated_);
+            self.tell(self.document);
+            return G_SOURCE_REMOVE;
+        }, this);
+    }
+    void tell(const std::string& text) {
+        const auto length = static_cast<guint>(g_utf8_strlen(text.c_str(), -1));
+        ibus_input_context_set_surrounding_text(context_, ibus_text_new_from_string(text.c_str()), length, length);
+    }
     void blur() { ibus_input_context_focus_out(context_); settle(); }
     void reset() { ibus_input_context_reset(context_); settle(); }
     void contentType(guint purpose, guint hints) { ibus_input_context_set_content_type(context_, purpose, hints); settle(); }
     bool press(guint keyval, guint state = 0) {
         const bool handled = ibus_input_context_process_key_event(context_, keyval, 0, state);
         settle(8);
+        if (state & IBUS_RELEASE_MASK) nativeDown_ = false;
+        else if (!handled) nativeDown_ = true;
         if (!handled && !(state & (IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_RELEASE_MASK))) native(keyval);
         return handled;
     }
@@ -54,6 +104,10 @@ public:
         const bool handled = press(keyval, state);
         press(keyval, state | IBUS_RELEASE_MASK);
         return handled;
+    }
+    // Keys that arrive together, as after a stall.
+    void burst(const std::string& text) {
+        for (const char ch : text) ibus_input_context_process_key_event_async(context_, static_cast<guint>(ch), 0, 0, -1, nullptr, nullptr, nullptr);
     }
     void type(const std::string& text) {
         for (const char ch : text) key(ch == '\n' ? guint{IBUS_KEY_Return} : static_cast<guint>(ch));
@@ -66,17 +120,30 @@ public:
     void clear() { document.clear(); commits = 0; }
     std::string document, preedit;
     guint cursor = 0;
-    int commits = 0;
+    int commits = 0, deletions = 0;
     bool underlined = false;
+    bool reporting = true;
+    int loseDeletions = 0; // the next ones never arrive
+    bool repeatsReports = false; // new, old, new, like the editor of VS Code
+    gint64 closest = G_MAXINT64; // microseconds between two commits
 private:
+    void eraseLast() {
+        while (!document.empty() && (static_cast<unsigned char>(document.back()) & 0xC0) == 0x80) document.pop_back();
+        if (!document.empty()) document.pop_back();
+    }
     void native(guint keyval) {
         if (keyval == IBUS_KEY_BackSpace) {
-            while (!document.empty() && (static_cast<unsigned char>(document.back()) & 0xC0) == 0x80) document.pop_back();
-            if (!document.empty()) document.pop_back();
+            eraseLast();
         } else if (keyval == IBUS_KEY_Return) document += '\n';
         else if (keyval >= 32 && keyval < 127) document += static_cast<char>(keyval);
+        report();
     }
     IBusInputContext* context_;
+    Kind kind_;
+    bool nativeDown_ = false;
+    gint64 committedAt_ = 0, reportedAt_ = 0;
+    std::string reported_, repeated_;
+    guint repeating_ = 0;
 };
 
 constexpr const char* addon = "openkey://config/addon";
@@ -284,6 +351,182 @@ void configuration(IBusBus* bus, Settings& settings) {
     app.blur();
 }
 
+void direct(IBusBus* bus, Settings& settings) {
+    using Kind = Client::Kind;
+    require(settings.set(addon, "{'InputStyle': <'Direct'>}"), "Direct not applied");
+    const char* sentence = "xin chaof, ddang gox tieengs vieejt\ntieengs ";
+    const char* expected = "xin chào, đang gõ tiếng việt\ntiếng ";
+    {
+        Client app(bus, "gtk4-im:editor", Kind::Editor);
+        app.focus();
+        app.type("tiee");
+        app.expect("tiê", "", "Letters appear at once, without a preedit");
+        app.type("ngs");
+        app.key(IBUS_KEY_BackSpace);
+        app.expect("tiến", "", "Backspace inside a word");
+        app.type("g ");
+        app.document.clear();
+        app.report();
+        app.type(sentence);
+        app.expect(expected, "", "Direct typing in an editor");
+
+        // The report of an edit is late: no deletion may be based on older text.
+        app.clear();
+        app.report();
+        settle();
+        app.reporting = false;
+        app.deletions = 0;
+        app.type("tiee");
+        app.expect("tie", "", "The deletion waits");
+        require(app.deletions == 0, "Deleted before the application confirmed");
+        app.reporting = true;
+        app.report();
+        settle();
+        app.expect("tiê", "", "The deletion follows the report");
+        app.type(" ");
+
+        // An application that stops reporting is corrected after a moment.
+        app.reporting = false;
+        app.type("dd");
+        settle(200);
+        app.expect("tiê d", "", "A busy application gets time to report");
+        settle(400);
+        app.expect("tiê đ", "", "Correction without a report");
+        app.type(" dd");
+        settle(200);
+        app.expect("tiê đ đ", "", "A silent application is not waited for as long");
+        app.reporting = true;
+        app.report();
+        app.type(" ");
+
+        app.document = "khong ";
+        app.report();
+        settle();
+        // A lost deletion leaves the old text before the new one.
+        app.loseDeletions = 1;
+        app.type("ddang ");
+        app.expect("khong đang ", "", "A lost deletion is repeated");
+        app.loseDeletions = 1;
+        app.type("tieen");
+        app.type("gs ");
+        app.expect("khong đang tiếng ", "", "A lost deletion inside a word");
+        app.type("tieeng");
+        app.loseDeletions = 1;
+        app.burst("s ");
+        settle(100);
+        app.expect("khong đang tiếng tiếng ", "", "A lost deletion in a finished word");
+        // The letter before the cursor belongs to the user, not to a lost deletion.
+        app.document = "d";
+        app.report();
+        settle();
+        app.type("dd ");
+        app.expect("dđ ", "", "Text before the word was taken for a lost deletion");
+        app.loseDeletions = 100;
+        app.type("dd");
+        settle(100);
+        require(app.document.size() < 30, "Repairs must end: " + app.document);
+        app.loseDeletions = 0;
+
+        // GNOME keeps only the last text of a batch.
+        app.document.clear();
+        app.report();
+        settle();
+        app.reporting = false;
+        app.closest = G_MAXINT64;
+        app.burst("ban");
+        settle(150);
+        app.expect("ban", "", "Letters that arrive together");
+        require(app.closest > 3000, "Two edits left together in an editor");
+        app.reporting = true;
+        app.report();
+        app.type(" ");
+
+        // The cursor moves mid-word: the old word must stay as it is.
+        app.document = "khac\u00a0";
+        app.report();
+        app.type("vieejt ");
+        app.expect("khac\u00a0việt ", "", "Rich text fields hold no-break spaces");
+        app.type("tieen");
+        app.document = "khac ";
+        app.report();
+        settle();
+        app.type("s");
+        app.expect("khac s", "", "A word left behind was changed");
+        app.key('a', IBUS_CONTROL_MASK);
+        app.blur();
+    }
+    {
+        Client app(bus, "gtk4-im:plain");
+        app.focus();
+        app.type("tieengs");
+        app.expect("", "tiếng", "A field without surrounding text falls back to the underline");
+        app.type(" ");
+        app.blur();
+    }
+    {
+        Client app(bus, "gtk3-im:firefox", Kind::Editor);
+        app.focus();
+        app.type("tieengs");
+        app.expect("", "tiếng", "Firefox reports too late for corrections: underlined");
+        require(app.key(' '), "A native space may arrive out of order in Firefox");
+        app.expect("tiếng ", "", "The space comes with the word");
+        app.blur();
+    }
+    {
+        Client app(bus, "gtk4-im:shell", Kind::Terminal);
+        app.focus();
+        app.contentType(IBUS_INPUT_PURPOSE_TERMINAL, 0);
+        app.type(sentence);
+        app.expect(expected, "", "Direct typing in a terminal");
+        require(app.deletions == 0, "Terminals take DEL");
+        app.clear();
+        app.closest = G_MAXINT64;
+        app.burst("tieengs");
+        settle(150);
+        app.expect("tiếng", "", "A burst in a terminal");
+        require(app.closest > 3000, "Two edits left together in a terminal");
+        app.type(" ");
+        app.contentType(IBUS_INPUT_PURPOSE_FREE_FORM, 0);
+        app.blur();
+    }
+    {
+        Client terminal(bus, "gtk4-im:code", Kind::CodeTerminal);
+        terminal.focus();
+        terminal.type("tieengs");
+        settle(200);
+        terminal.expect("tiếng", "", "The first word in the terminal of VS Code");
+        terminal.type(" vieejt\n");
+        terminal.type(sentence);
+        terminal.expect(std::string("tiếng việt\n") + expected, "", "The terminal of VS Code");
+        require(terminal.deletions == 0, "A deletion never reaches the shell");
+        terminal.blur();
+        Client editor(bus, "gtk4-im:code", Kind::Editor);
+        editor.focus();
+        editor.type(sentence);
+        editor.expect(expected, "", "The editor of VS Code");
+        require(editor.deletions > 0, "The editor must not be taken for a terminal");
+        editor.repeatsReports = true;
+        editor.document.clear();
+        editor.type("ti");
+        editor.burst("ee");
+        settle(150);
+        editor.expect("tiê", "", "A deletion right before a repeated report");
+        editor.type(" ");
+        editor.blur();
+    }
+    {
+        // gtk4-im:editor -> Preedit
+        require(settings.set(addon, "{'ApplicationRules': <'67746b342d696d3a656469746f72:50726565646974;'>}"), "Rule not applied");
+        Client app(bus, "gtk4-im:editor", Kind::Editor);
+        app.focus();
+        app.type("tieengs");
+        app.expect("", "tiếng", "An application rule overrides the style");
+        app.type(" ");
+        app.blur();
+    }
+    require(settings.set(addon, "{'InputStyle': <'Preedit'>, 'ApplicationRules': <''>}"), "Preedit not restored");
+}
+
 void hotkeys(IBusBus* bus, Settings& settings) {
     Client app(bus, "gtk4-im:editor");
     app.focus();
@@ -415,6 +658,8 @@ int main() {
         std::cout << "typing PASS\n";
         configuration(bus, settings);
         std::cout << "configuration PASS\n";
+        direct(bus, settings);
+        std::cout << "direct PASS\n";
         hotkeys(bus, settings);
         std::cout << "hotkeys PASS\n";
         applicationMemory(bus, settings);

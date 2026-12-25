@@ -17,7 +17,7 @@ Pane {
         Label { text: "Chế độ theo ứng dụng"; color: card.uiPalette.text; font.pixelSize: 20; font.bold: true }
         Label {
             Layout.fillWidth: true; wrapMode: Text.Wrap; color: card.uiPalette.muted
-            text: (card.uiPalette.ibus ? "Khớp chính xác tên client do IBus cung cấp, ví dụ gtk3-im:google-chrome. Trên GNOME (gnome-shell), dùng định danh từ extension như trong Nhớ ứng dụng, ví dụ gnome:org.gnome.TextEditor.desktop. Bản IBus hiện chỉ có Preedit: quy tắc chế độ khác được lưu lại nhưng vẫn gõ bằng Preedit." :
+            text: (card.uiPalette.ibus ? "Khớp chính xác tên client do IBus cung cấp, ví dụ gtk3-im:google-chrome. Trên GNOME (gnome-shell), dùng định danh từ extension như trong Nhớ ứng dụng, ví dụ gnome:org.gnome.TextEditor.desktop. NativeDirect từ bản Fcitx5 được coi là Direct, CommitOnly là Preedit." :
                 "Khớp chính xác program ID do frontend Fcitx5 cung cấp, ví dụ gtk3-im:google-chrome. Trên GNOME (program gnome-shell), dùng định danh từ extension như trong Nhớ ứng dụng, ví dụ gnome:android-studio_android-studio.desktop; cần bật nhận diện ứng dụng qua extension GNOME. Android Studio và IDE JetBrains mặc định dùng Preedit khi ô nhập không có surrounding text; quy tắc ở đây được ưu tiên hơn.")
         }
         SettingsButton {
@@ -55,7 +55,7 @@ Pane {
             objectName: "applicationStyle"
             uiPalette: card.uiPalette
             Layout.fillWidth: true
-            model: card.uiPalette.ibus ? ["Preedit"] : ["Preedit", "Direct", "CommitOnly", "NativeDirect"]
+            model: card.uiPalette.ibus ? ["Preedit", "Direct"] : ["Preedit", "Direct", "CommitOnly", "NativeDirect"]
         }
         Flow {
             Layout.fillWidth: true; spacing: 8

@@ -1,0 +1,170 @@
+"""Types Vietnamese into one real application and compares what it holds.
+Applications: gtk, terminal, chrome, omnibox, firefox, code, code-kitty, writer.
+firefox needs LAB_FIREFOX, the program of a build from mozilla.org: the snap cannot run here."""
+import ast, json, os, re, subprocess, sys, time
+from lab import *
+
+SENTENCES = [("ddang gox tieengs vieejt ", "đang gõ tiếng việt "),
+             ("nguwowif ddangw hocj khoong theer gox dduwowcj ", "người đăng học không thể gõ được "),
+             ("hoom nay tooi ddi hocj vowis cacs banj ", "hôm nay tôi đi học với các bạn ")]
+EDITING = [("tieengs<bs>", "tiến"), ("tieengs<bs><bs><bs><bs><bs>x", "x"), ("vieejt nam<left><left><left>s", "việt snam"),
+           ("tieen<left>s", "tiêsn"), ("hoa<left><right>f", "hoaf"), ("chaof, banj! (ok) khoong?", "chào, bạn! (ok) không?"),
+           ("a  b   c", "a  b   c"), ("Vieejt NAM Ddaf", "Việt NAM Đà"), ("tieengs<wait><all><bs>vieejt", "việt"),
+           ("hello world ", "hello ưỏld "), ("ngay12 thangs3", "ngay12 tháng3"), ("ddoongf  ddeer", "đồng  để"),
+           ("aa<wait>a", "aa"), ("toi<wait><home>as", "átoi")]
+LINES = [("xin\nchaof\nbanj", "xin\nchào\nbạn")]
+results = []
+PREEDIT = os.environ.get("LAB_STYLE") == "Preedit" or sys.argv[1] == "firefox"  # always underlined there
+
+
+def check(name, keys, expected, reset, get, type_it=typed, ms=40, seconds=1.5):
+    reset(); type_it(keys, ms); wait(lambda: get() == expected, seconds)
+    actual = get(); results.append(actual == expected)
+    if actual != expected: print("FAIL", name, type_it.__name__, ms, repr(keys), repr(actual))
+
+
+def sentences(name, reset, get, end=""):
+    for type_it, ms in ((typed, 40), (typed, 12), (rolled, 30), (rolled, 12)):
+        for keys, expected in SENTENCES: check(name, keys + end, expected, reset, get, type_it, ms, 3)
+
+
+def editing(name, reset, get, cases):
+    for ms in (60, 15):
+        for keys, expected in cases:  # an underlined word reaches the document when End commits it
+            check(name, keys + ("<end>" if PREEDIT else ""), expected, reset, get, typed, ms)
+
+
+def clearing(get):
+    def clear(): tap(29, 30); tap(14); wait(lambda: get() == "", 2); time.sleep(0.2)
+    return clear
+
+
+RECORDER = "import sys\nopen(sys.argv[1], 'w').write('READY')\nfor line in sys.stdin: open(sys.argv[1], 'w').write(line)\n"
+
+
+def gtk():
+    out = ROOT + "/field"; get = lambda: read(out)
+    run("python3", HERE + "/field.py", out); wait(lambda: get() == ""); ready("org.openkey.Field")
+    sentences("gtk", clearing(get), get); editing("gtk", clearing(get), get, EDITING + LINES)
+
+
+def terminal():
+    out = ROOT + "/tty"; open(ROOT + "/rec.py", "w").write(RECORDER)
+    run("python3", HERE + "/terminal.py", "/usr/bin/python3", ROOT + "/rec.py", out)
+    wait(lambda: read(out) == "READY"); ready("org.openkey.Field")
+    sentences("terminal", lambda: open(out, "w").write("?"), lambda: read(out).rstrip("\n"), "\n")
+
+
+def browser(*extra):
+    import web
+    run("google-chrome", "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--disable-gpu",
+        f"--user-data-dir={ROOT}/chrome", *extra, web.URL)
+    wait(lambda: web.state["v"] is not None, 30); ready("google-chrome")
+    return web
+
+
+def chrome():
+    fields("chrome", browser())
+
+
+def firefox():
+    import web
+    profile = ROOT + "/firefox"; os.makedirs(profile)
+    open(profile + "/user.js", "w").write("".join(f'user_pref("{k}", {v});\n' for k, v in (
+        ("browser.aboutwelcome.enabled", "false"), ("browser.shell.checkDefaultBrowser", "false"),
+        ("datareporting.policy.dataSubmissionEnabled", "false"), ("app.update.auto", "false"), ("beacon.enabled", "true"),
+        ("termsofuse.bypassNotification", "true"), ("browser.preonboarding.enabled", "false"))))
+    run(os.environ["LAB_FIREFOX"], "--no-remote", "--name", "firefox", "--profile", profile, web.URL)
+    wait(lambda: web.state["v"] is not None, 30); ready("firefox")
+    fields("firefox", web)
+
+
+def fields(name, web):
+    get = lambda: (web.state["v"] or "").replace("\xa0", " ").rstrip("\n")
+    for field in ("textarea", "input", "contenteditable"):
+        sentences(field, clearing(get), get)
+        if field == "textarea": editing(field, clearing(get), get, EDITING + LINES)
+        tap(60); time.sleep(0.5)  # F2: next field
+
+
+def omnibox():
+    import web as server
+    web = browser(f"--host-resolver-rules=MAP * 127.0.0.1:{server.srv.server_port}")
+
+    def visit(url):  # history, so that the address bar completes what is typed
+        web.state["v"] = None; tap(29, 38); time.sleep(0.3); typed(url + "\n", 50)
+        wait(lambda: web.state["v"] is not None, 6); time.sleep(0.5)
+
+    for url in ["http://google.com/"] * 3 + ["http://cong.vn/"] * 2: visit(url)
+
+    def get():  # through the clipboard into the page
+        tap(111)  # Delete drops a proposed completion, which End would accept
+        tap(29, 30); time.sleep(0.1); tap(29, 46); time.sleep(0.2); tap(1); tap(1); time.sleep(0.2)
+        for _ in range(4):
+            web.state["v"] = None; tap(64); time.sleep(0.25); tap(29, 30); tap(29, 47); time.sleep(0.35)
+            if web.state["v"] is not None: return web.state["v"]
+
+    for ms in (40, 12):
+        for keys, expected in (("goo", "gô"), ("goos ", "gố "), ("tieengs vieejt", "tiếng việt"),
+                               ("coongj hoaf xax hooij chur nghiax", "cộng hoà xã hội chủ nghĩa")):
+            tap(29, 38); time.sleep(0.3); typed(keys, ms); time.sleep(0.5)
+            actual = get(); results.append(actual == expected)
+            if actual != expected: print("FAIL omnibox", ms, repr(keys), repr(actual))
+
+
+def code(kitty=False):
+    work, user, tty = ROOT + "/work", ROOT + "/code", ROOT + "/tty"
+    os.makedirs(work); os.makedirs(user + "/User"); document = work + "/a.txt"; open(document, "w").close()
+    open(ROOT + "/rec.py", "w").write(RECORDER)
+    recorder = [os.path.join(HERE, "../linux-desktop-qa/rec.py"), "k"] if kitty else [ROOT + "/rec.py"]
+    json.dump({"files.autoSave": "afterDelay", "files.autoSaveDelay": 50, "workbench.startupEditor": "none",
+               "security.workspace.trust.enabled": False, "telemetry.telemetryLevel": "off", "update.mode": "none",
+               "chat.disableAIFeatures": True, "workbench.secondarySideBar.defaultVisibility": "hidden",
+               "editor.accessibilitySupport": "off", "terminal.integrated.defaultProfile.linux": "recorder",
+               "terminal.integrated.profiles.linux": {"recorder": {"path": "/usr/bin/python3", "args": recorder + [tty]}}},
+              open(user + "/User/settings.json", "w"))
+    run("/usr/share/code/code", "--no-sandbox", "--disable-gpu", "--ozone-platform=wayland", "--enable-wayland-ime",
+        "--user-data-dir", user, "--extensions-dir", ROOT + "/extensions", "--skip-welcome", "--password-store=basic", document)
+    ready("com.microsoft.VSCode"); time.sleep(4); ready("com.microsoft.VSCode")
+
+    def line():
+        text = read(tty)
+        if not kitty: return text.rstrip("\n")
+        found = re.findall(r"^LINE (.*)$", text, re.M)
+        return ast.literal_eval(found[-1]) if found else "?"
+
+    forget = lambda: os.truncate(tty, 0) if kitty else open(tty, "w").write("?")
+    get = lambda: read(document)
+    for _ in range(20):  # the window has the focus before the editor does
+        tap(29, 2); typed("x")
+        if wait(lambda: get(), 1.5): break
+    else: raise SystemExit("the editor never took a key")
+    for turn in ("first", "second"):  # the field is told apart again after each focus change
+        sentences(f"editor {turn}", clearing(get), get)
+        tap(29, 41); wait(lambda: read(tty) is not None); time.sleep(1.5)
+        sentences(f"terminal {turn}", forget, line, "\n")
+        tap(29, 2); time.sleep(1)
+    if not kitty: editing("editor", clearing(get), get, EDITING)
+
+
+def writer():
+    run("libreoffice", "--writer", "--norestore", "--nologo", f"-env:UserInstallation=file://{ROOT}/office")
+    ready("libreoffice"); time.sleep(3)
+
+    def get():
+        tap(107); tap(29, 30); time.sleep(0.15); tap(29, 46); time.sleep(0.3)
+        try: return subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=4).stdout.strip().lower()
+        except subprocess.TimeoutExpired: return "no clipboard"
+
+    for type_it, ms in ((typed, 40), (typed, 12), (rolled, 30)):
+        for keys, expected in SENTENCES:  # Writer capitalizes sentences itself
+            tap(29, 30); tap(14); time.sleep(0.4); type_it(keys, ms); time.sleep(0.7)
+            actual = get(); results.append(actual == expected.strip())
+            if not results[-1]: print("FAIL writer", type_it.__name__, ms, repr(actual))
+
+
+APPS = {"gtk": gtk, "terminal": terminal, "chrome": chrome, "omnibox": omnibox, "firefox": firefox, "code": code,
+        "code-kitty": lambda: code(True), "writer": writer}
+APPS[sys.argv[1]]()
+print(f"{sys.argv[1]}: {sum(results)}/{len(results)}")
+sys.exit(0 if results and all(results) else 1)

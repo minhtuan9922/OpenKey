@@ -1,13 +1,13 @@
 # OpenKey cho IBus (alpha)
 
 Bản OpenKey chạy trực tiếp trong IBus, không cần Fcitx5. Giao diện cài đặt, tray
-và engine tiếng Việt dùng chung mã với bản Fcitx5. Bản này hiện chỉ có chế độ có
-gạch chân (**Preedit**).
+và engine tiếng Việt dùng chung mã với bản Fcitx5. Có hai chế độ gõ: có gạch chân
+(**Preedit**, mặc định) và không gạch chân (**Direct**, thử nghiệm từ alpha.4).
 
 ## Cài đặt
 
 ```bash
-sudo apt install ./openkey-ibus_3.1.0~alpha.3-1_amd64.deb
+sudo apt install ./openkey-ibus_3.1.0~alpha.5-1_amd64.deb
 ```
 
 Gói `openkey-ibus` thay thế gói `openkey` (bản Fcitx5), vì hai gói cài cùng
@@ -66,19 +66,54 @@ gnome-extensions info openkey-app-identity@openkey.local   # State: ACTIVE
 
 | | Fcitx5 | IBus |
 | --- | --- | --- |
-| Chế độ gõ | Preedit, Direct, CommitOnly, NativeDirect | Preedit |
+| Chế độ gõ | Preedit, Direct, CommitOnly, NativeDirect | Preedit, Direct |
 | Tiếng Anh | Bộ gõ `keyboard-us` riêng | Trạng thái tắt gõ trong OpenKey |
 | Phím tắt | Phím chung của Fcitx5 | Phím riêng của OpenKey, chỉ khi OpenKey là nguồn nhập |
 | Chuyển nhóm | Có | Lưu nhưng không có tác dụng |
 | Cấu hình | `~/.config/fcitx5/conf/openkey*.conf` | `~/.config/openkey/ibus*.conf` |
 
-Phím Việt/Anh mặc định là `Control+space`. Quy tắc theo ứng dụng cho các chế độ
-khác được lưu nhưng chưa có tác dụng. Cấu hình không tự chuyển giữa hai bản; dùng
-sao lưu/khôi phục JSON trong giao diện (bản sao có chế độ khác Preedit sẽ bị từ chối).
+Phím Việt/Anh mặc định là `Control+space`. Quy tắc theo ứng dụng nhận Preedit và
+Direct; NativeDirect được coi là Direct, CommitOnly là Preedit. Cấu hình không tự chuyển giữa hai bản; dùng
+sao lưu/khôi phục JSON trong giao diện (bản sao có CommitOnly hoặc NativeDirect sẽ bị từ chối).
+
+## Không gạch chân (Direct, thử nghiệm)
+
+Bật tại **Cài đặt OpenKey → Chế độ gõ → Không gạch chân (Direct)**. Trên GNOME cần
+extension OpenKey Application Identity (đi kèm gói); không cần bật nhớ theo ứng dụng.
+Muốn một ứng dụng vẫn dùng gạch chân, thêm quy tắc Preedit cho nó.
+
+Mọi chữ của từ đều gửi qua IBus, không trộn với phím gốc, nên thứ tự giữ nguyên khi
+gõ nhanh. Cách sửa chữ tùy ô nhập:
+
+| Ô nhập | Cách sửa |
+| --- | --- |
+| Có surrounding text (GTK, Chrome, LibreOffice, editor VS Code) | Xóa rồi chèn. Lệnh xóa chờ ứng dụng báo lại lần sửa trước, tối đa 500 ms (100 ms nếu ứng dụng đã một lần im lặng), vì GNOME đổi số ký tự ra byte theo nội dung ứng dụng báo gần nhất |
+| Khai báo là terminal (Ptyxis, GNOME Terminal) | Một lần gửi gồm các ký tự DEL và phần chữ mới |
+| Terminal VS Code, Cursor, VSCodium… | Như trên, sau khi phân biệt với editor: chữ đầu tiên đi bằng phím gốc, chỉ editor báo lại. Từ đầu tiên sau khi vào terminal hiện trễ 150 ms |
+| Firefox và các bản dựng từ Firefox, Thunderbird | Dùng gạch chân. Firefox báo nội dung chậm một nhịp hoặc không báo, và GNOME không chuyển phím Backspace của bộ gõ, nên không có cách xóa chữ nào chắc chắn |
+| Không hỗ trợ, hoặc GNOME chưa cho biết ứng dụng | Dùng gạch chân |
+
+GNOME gom các lần gửi theo lượt và chỉ giữ chữ cuối cùng của mỗi lượt, nên hai lần
+gửi luôn cách nhau: chờ ứng dụng báo lại, hoặc 20 ms (terminal 10 ms). Lệnh xóa đôi
+khi bị ứng dụng bỏ qua; báo cáo sau đó cho thấy chữ cũ còn nguyên, và engine sửa lại
+tối đa ba lần.
+
+Giới hạn:
+
+- Khi máy quá tải và ứng dụng trả lời chậm, vẫn có thể sai một từ. Đo
+  với bốn VS Code chạy cùng lúc, gõ 12 ms mỗi phím: 2 lỗi trong 414 câu.
+- Terminal cần dòng lệnh hiểu DEL là xóa một ký tự (bash, zsh, Claude Code). Trong
+  vim chế độ lệnh, SSH tới máy cấu hình lạ hoặc khi nhập mật khẩu (`sudo`), tắt tiếng Việt trước.
+- Terminal chạy trong trang web (Chrome, Firefox) không phân biệt được với ô nhập
+  thường, nên sẽ gõ sai dấu. Thêm quy tắc Preedit cho trình duyệt nếu cần.
+- VS Code với `editor.accessibilitySupport` là `on` làm terminal bỏ các lần sửa.
+- Từ đầu tiên ngay sau khi chuyển cửa sổ có thể vẫn có gạch chân.
 
 ## Kiến trúc
 
 - `ibus/PreeditSession.h`: luồng phím của một từ, giống style Preedit của addon.
+- `ibus/DirectSession.h`: chế độ Direct. So chữ ứng dụng đang có với chữ cần có và
+  gửi phần khác nhau; nhận báo cáo của ứng dụng để biết khi nào được xóa.
 - `ibus/Application.*`: cài đặt, Việt/Anh, phím tắt, nhớ theo ứng dụng.
 - `ibus/main.cpp`: engine IBus. Chữ gạch chân gửi với mode COMMIT, nên khi mất
   focus hoặc reset IBus tự giữ lại từ; engine không gửi lần nữa.
@@ -97,6 +132,20 @@ bash scripts/build-linux-ibus-deb.sh   # gói DEB
 
 `Tests/RunIbusTests.sh` chạy `ibus-daemon` riêng với bus, cấu hình và địa chỉ
 riêng; không đụng tới bộ gõ của phiên đang dùng.
+
+`scripts/linux-ibus-lab/session.sh <engine> <ứng dụng>` gõ vào ứng dụng thật trong một
+phiên GNOME ẩn, có HOME, D-Bus và IBus riêng, nên không đụng tới desktop đang dùng.
+Ứng dụng: `gtk terminal chrome omnibox firefox code code-kitty writer`. Cần extension
+OpenKey Application Identity đã cài ở `/usr/share` (gói deb có sẵn). Firefox bản
+snap không chạy được trong phiên này: tải bản của mozilla.org và đặt
+`LAB_FIREFOX=<thư mục>/firefox`.
+
+## Nghiệm thu desktop (alpha.5, 25/12/2026)
+
+GNOME Wayland, chế độ Direct, gõ bằng ydotool (40 ms, 12 ms và phím gối nhau 30 ms):
+Text Editor, LibreOffice Writer, Chrome, Ptyxis, VS Code (editor, terminal thường và
+kitty) 28/28, không lần nào hiện gạch chân; Firefox 4/4 với gạch chân. Phím Super 5/5,
+khay, phím chuyển và nhớ theo ứng dụng 17/17.
 
 ## Nghiệm thu desktop (alpha.1, 2026-12-24)
 

@@ -5,7 +5,8 @@
 set -euo pipefail
 if [[ -z "${OPENKEY_IBUS_TEST_ROOT:-}" ]]; then
     root="$(mktemp -d "${TMPDIR:-/tmp}/openkey-ibus-XXXXXX")"
-    trap 'rm -rf -- "$root"' EXIT
+    # A gvfs mount may outlive the bus for a moment.
+    trap 'rm -rf -- "$root" 2>/dev/null || { sleep 1; rm -rf -- "$root"; }' EXIT
     mkdir -p "$root/component" "$root/config" "$root/cache" "$root/data" "$root/runtime"
     chmod 700 "$root/runtime"
     env -u DISPLAY -u WAYLAND_DISPLAY -u IBUS_ADDRESS OPENKEY_IBUS_TEST_ROOT="$root" \

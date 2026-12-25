@@ -1,11 +1,13 @@
-// OpenKey input method for IBus: underlined (Preedit) typing.
+// OpenKey input method for IBus: underlined (Preedit) and direct typing.
 #include "Application.h"
 #include "Controller.h"
-#include "PreeditSession.h"
+#include "CodeApplications.h"
+#include "DirectSession.h"
 #include <glib-unix.h>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <set>
 
 namespace {
 openkey::Application* application = nullptr;
@@ -17,38 +19,73 @@ constexpr guint hiddenText = 1 << 12; // IBUS_INPUT_HINT_HIDDEN_TEXT, named sinc
 // underlined text itself then (preedit mode COMMIT), so it is never sent twice.
 class Engine final : public openkey::EngineView {
 public:
-    explicit Engine(IBusEngine* engine) : engine_(engine) { session_.configure(application->settings()); }
+    explicit Engine(IBusEngine* engine) : engine_(engine) { reconfigure(); }
     ~Engine() override {
+        stopWaiting();
         application->disabled(this);
         g_clear_object(&menu_);
     }
-    void finishWord() override { send(session_.finish()); }
-    void reconfigure() override { session_.configure(application->settings()); }
-    bool typing() const override { return !session_.empty(); }
+    void finishWord() override {
+        send(session_.finish());
+        edit(true);
+        drop();
+    }
+    void reconfigure() override {
+        drop();
+        session_.configure(application->settings());
+        direct_.configure(application->settings());
+    }
+    bool typing() const override { return !session_.empty() || !direct_.empty(); }
     bool sensitive() const override { return sensitive_; }
     std::string program() const override { return program_; }
     bool placeholder() const override { return program_ == "fake"; }
 
-    void enable() { application->enabled(this); }
+    void enable() {
+        application->enabled(this);
+        requestSurrounding();
+    }
     void disable() {
-        session_.clear();
+        drop();
         application->disabled(this);
     }
     void focusIn(const char* client) {
         program_ = client ? client : "";
-        session_.clear();
+        drop();
+        field_ = Channel::Probe;
+        blank_ = false;
+        nativeKeys_.clear();
         application->hotkeys().forget();
         application->enabled(this);
         application->focusIn(this);
+        requestSurrounding();
         ibus_engine_register_properties(engine_, menu());
         refreshMenu();
     }
     void focusOut() {
-        session_.clear();
+        drop();
         application->focusOut(this);
     }
-    void reset() { session_.clear(); }
+    void reset() { drop(); }
+    void surrounding(IBusText* text, guint cursor, guint anchor) {
+        const char* all = ibus_text_get_text(text);
+        const auto length = static_cast<guint>(g_utf8_strlen(all, -1));
+        const auto start = std::min({cursor, anchor, length});
+        std::string before(all, static_cast<const char*>(g_utf8_offset_to_pointer(all, start)));
+        // Rich text fields of browsers keep a typed space as a no-break space.
+        for (std::size_t at = 0; (at = before.find("\u00a0", at)) != std::string::npos; ++at) before.replace(at, 2, " ");
+        if (channel_ == Channel::CodeTerminal && typing()) return;
+        blank_ = before.empty();
+        direct_.report(before, cursor != anchor);
+        reportedAt_ = g_get_monotonic_time();
+        silent_ = false;
+        if (channel_ == Channel::Probe) {
+            if (!direct_.confirmed() || direct_.empty()) return;
+            channel_ = field_ = Channel::Surrounding; // an editor shows what was typed
+        }
+        if (direct_.confirmed()) edit(false);
+    }
     void contentType(guint purpose, guint hints) {
+        terminal_ = purpose == IBUS_INPUT_PURPOSE_TERMINAL;
         const bool sensitive = purpose == IBUS_INPUT_PURPOSE_PASSWORD || purpose == IBUS_INPUT_PURPOSE_PIN ||
             (hints & (IBUS_INPUT_HINT_PRIVATE | hiddenText));
         if (sensitive == sensitive_) return;
@@ -57,7 +94,16 @@ public:
             g_message("OpenKey: %s", sensitive ? "bypass:sensitive-field" : "context-ready");
         // Same context, other field: nothing typed there belongs to this one.
         if (!session_.empty()) { session_.clear(); show(); }
+        drop();
         if (focused()) application->focusIn(this);
+    }
+    bool key(guint keyval, guint keycode, guint state) {
+        const bool handled = key(keyval, state);
+        if (state & IBUS_RELEASE_MASK) {
+            nativeKeys_.erase(keycode);
+            if (channel_ == Channel::CodeTerminal && nativeKeys_.empty() && !direct_.settled()) edit(false);
+        } else if (!handled && !modifier(keyval)) nativeKeys_.insert(keycode);
+        return handled;
     }
     bool key(guint keyval, guint state) {
         if (sensitive_) return false;
@@ -75,7 +121,17 @@ public:
         if (release || modifier(keyval)) return false;
         application->keyPressed(this);
         if (!application->vietnamese()) return false;
-        const auto result = session_.press(typingKey(keyval, state), application->settings());
+        const auto pressed = typingKey(keyval, state);
+        if (!typing()) channel_ = channel();
+        if (channel_ != Channel::Preedit) return directKey(pressed);
+        auto result = session_.press(pressed, application->settings());
+        // A busy Firefox may put a native space after the next word.
+        using Kind = openkey::TypingKey::Kind;
+        if (!result.handled && !result.commit.empty() && !pressed.shortcut && pressed.symbol >= 32 && pressed.symbol != 127 &&
+            (pressed.kind == Kind::Text || pressed.kind == Kind::Space) && openkey::firefoxApplication(application->identity())) {
+            result.commit += wideStringToUtf8(std::wstring(1, static_cast<wchar_t>(pressed.symbol)));
+            result.handled = true;
+        }
         send(result);
         return result.handled;
     }
@@ -114,6 +170,120 @@ public:
         }
     }
 private:
+    // How the word being typed reaches the application.
+    enum class Channel { Preedit, Surrounding, Terminal, CodeTerminal, Probe };
+    Channel channel() const {
+        if (!application->direct()) return Channel::Preedit;
+        // Terminals look like editors in some applications: know which it is first.
+        if (program_ == "gnome-shell" && application->identity().empty()) return Channel::Preedit;
+        if (terminal_) return Channel::Terminal;
+        if (!(engine_->client_capabilities & IBUS_CAP_SURROUNDING_TEXT)) return Channel::Preedit;
+        // Firefox reports the text from before each edit, or nothing, and GNOME does not
+        // forward it a Backspace: no deletion there is safe.
+        if (openkey::firefoxApplication(application->identity())) return Channel::Preedit;
+        if (!openkey::codeApplication(application->identity())) return Channel::Surrounding;
+        // The terminal of VS Code reports like its editor, but the shell never sees
+        // a deletion. The first letter tells them apart: sent as a key, only an
+        // editor reports it. A terminal's field starts empty.
+        return field_ == Channel::Probe && !blank_ ? Channel::Surrounding : field_;
+    }
+    bool directKey(const openkey::TypingKey& key) {
+        if (key.shortcut || key.kind == openkey::TypingKey::Kind::Escape) edit(true);
+        const bool starting = direct_.empty();
+        const bool handled = direct_.press(key, application->settings());
+        if (channel_ == Channel::Probe && handled) {
+            if (!starting) return true; // waits for the verdict
+            direct_.typedNatively(key.symbol);
+            stopWaiting();
+            waiting_ = g_timeout_add(probeTimeout, [](gpointer data) -> gboolean {
+                auto& self = *static_cast<Engine*>(data);
+                self.waiting_ = 0;
+                self.channel_ = self.field_ = Channel::CodeTerminal;
+                self.edit(false);
+                return G_SOURCE_REMOVE;
+            }, this);
+            return false;
+        }
+        edit(!handled); // a native key follows: everything before it must be there
+        return handled;
+    }
+    bool terminal() const { return channel_ == Channel::Terminal || channel_ == Channel::CodeTerminal; }
+    void edit(bool force) {
+        if (channel_ == Channel::Probe && !force) return;
+        // xterm.js drops a commit while a key it saw itself is down.
+        if (channel_ == Channel::CodeTerminal && !nativeKeys_.empty() && !force) return;
+        if (terminal()) direct_.confirm();
+        if (!force && !terminal() && direct_.blocked()) { awaitReport(); return; }
+        if (const auto pause = force || direct_.settled() ? 0 : remainingPause()) { wait(pause); return; }
+        const auto edit = direct_.next(force);
+        if (edit) {
+            editedAt_ = g_get_monotonic_time();
+            if (terminal()) {
+                // Terminals write a commit to the shell; DEL erases a character there.
+                auto text = std::string(edit.erase, '\x7f') + edit.insert;
+                // Chrome turns a single character into a key press without release,
+                // after which xterm.js drops commits. Two more make it plain text.
+                if (channel_ == Channel::CodeTerminal && g_utf8_strlen(text.c_str(), -1) == 1) text = " \x7f" + text;
+                ibus_engine_commit_text(engine_, ibus_text_new_from_string(text.c_str()));
+            } else {
+                const auto count = static_cast<gint>(edit.erase);
+                if (count) ibus_engine_delete_surrounding_text(engine_, -count, static_cast<guint>(count));
+                if (!edit.insert.empty()) ibus_engine_commit_text(engine_, ibus_text_new_from_string(edit.insert.c_str()));
+            }
+        }
+        stopWaiting();
+        if (!terminal() && edit && direct_.blocked()) awaitReport();
+    }
+    void awaitReport() {
+        // Deleting too early damages the text of a busy application; one that
+        // never answers should not keep the user waiting each time.
+        const guint timeout = silent_ ? silentTimeout : confirmationTimeout;
+        const auto passed = static_cast<guint>(std::min<gint64>((g_get_monotonic_time() - editedAt_) / 1000, timeout));
+        if (passed >= timeout) { silent_ = true; edit(true); return; }
+        wait(timeout - passed);
+    }
+    // GNOME passes edits on in batches, and in one batch the last text replaces
+    // the others: two edits must not leave together. A report proves that the
+    // previous one arrived; otherwise time has to do.
+    guint remainingPause() const {
+        const auto left = [](gint64 since, guint pause) {
+            const auto passed = (g_get_monotonic_time() - since) / 1000;
+            return passed < pause ? pause - static_cast<guint>(passed) : 0;
+        };
+        if (terminal()) return left(editedAt_, terminalGap);
+        if (!direct_.confirmed()) return left(editedAt_, insertionGap);
+        // VS Code repeats an old report right after the new one, and a deletion
+        // measured with it is lost.
+        if (direct_.deletes() && openkey::codeApplication(application->identity())) return left(reportedAt_, reportsSettle);
+        return 0;
+    }
+    void wait(guint delay) {
+        stopWaiting();
+        waiting_ = g_timeout_add(delay, [](gpointer data) -> gboolean {
+            auto& self = *static_cast<Engine*>(data);
+            self.waiting_ = 0;
+            self.edit(false);
+            return G_SOURCE_REMOVE;
+        }, this);
+    }
+    // Clients report the text around the cursor only when asked, each on its own.
+    void requestSurrounding() { ibus_engine_get_surrounding_text(engine_, nullptr, nullptr, nullptr); }
+    void stopWaiting() {
+        if (waiting_) g_source_remove(waiting_);
+        waiting_ = 0;
+    }
+    // The word is no longer ours to change; IBus keeps an underlined one.
+    void drop() {
+        stopWaiting();
+        session_.clear();
+        direct_.clear();
+    }
+    static constexpr guint confirmationTimeout = 500; // ms
+    static constexpr guint silentTimeout = 100;
+    static constexpr guint probeTimeout = 150;
+    static constexpr guint insertionGap = 20;
+    static constexpr guint terminalGap = 10;
+    static constexpr guint reportsSettle = 4;
     static bool modifier(guint keyval) {
         return (keyval >= IBUS_KEY_Shift_L && keyval <= IBUS_KEY_Hyper_R) ||
             (keyval >= IBUS_KEY_ISO_Lock && keyval <= IBUS_KEY_ISO_Level5_Lock) ||
@@ -182,6 +352,16 @@ private:
     }
     IBusEngine* engine_;
     openkey::PreeditSession session_;
+    openkey::DirectSession direct_;
+    Channel channel_ = Channel::Preedit;
+    Channel field_ = Channel::Probe; // VS Code: what the focused field turned out to be
+    bool blank_ = false;             // the field reported no text before the cursor
+    std::set<guint> nativeKeys_;     // held keys the application received itself
+    guint waiting_ = 0;
+    bool silent_ = false; // the last wait for a report was in vain
+    gint64 editedAt_ = 0;
+    gint64 reportedAt_ = 0;
+    bool terminal_ = false;
     std::string program_;
     bool sensitive_ = false;
     IBusPropList* menu_ = nullptr;
@@ -204,8 +384,8 @@ static void openkey_engine_finalize(GObject* object) {
 static void openkey_engine_class_init(OpenkeyEngineClass* type) {
     G_OBJECT_CLASS(type)->finalize = openkey_engine_finalize;
     auto* engine = IBUS_ENGINE_CLASS(type);
-    engine->process_key_event = [](IBusEngine* e, guint keyval, guint, guint state) -> gboolean {
-        try { return engineOf(e).key(keyval, state); }
+    engine->process_key_event = [](IBusEngine* e, guint keyval, guint keycode, guint state) -> gboolean {
+        try { return engineOf(e).key(keyval, keycode, state); }
         catch (const std::exception& error) {
             // Never let a C++ exception cross into GLib; drop the word, keep typing.
             g_warning("OpenKey engine error: %s", error.what());
@@ -221,6 +401,10 @@ static void openkey_engine_class_init(OpenkeyEngineClass* type) {
     engine->focus_in_id = [](IBusEngine* e, const gchar*, const gchar* client) { engineOf(e).focusIn(client); };
     engine->focus_out_id = [](IBusEngine* e, const gchar*) { engineOf(e).focusOut(); };
     engine->set_content_type = [](IBusEngine* e, guint purpose, guint hints) { engineOf(e).contentType(purpose, hints); };
+    engine->set_surrounding_text = [](IBusEngine* e, IBusText* text, guint cursor, guint anchor) {
+        IBUS_ENGINE_CLASS(openkey_engine_parent_class)->set_surrounding_text(e, text, cursor, anchor);
+        engineOf(e).surrounding(text, cursor, anchor);
+    };
     engine->property_activate = [](IBusEngine* e, const gchar* name, guint state) { engineOf(e).activate(name, state); };
 }
 

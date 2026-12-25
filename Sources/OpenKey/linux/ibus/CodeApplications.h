@@ -1,0 +1,32 @@
+#pragma once
+#include <algorithm>
+#include <initializer_list>
+#include <string>
+
+namespace openkey {
+
+// Applications that Direct has to treat specially, by desktop id or client name.
+inline bool knownApplication(std::string id, std::initializer_list<const char*> names) {
+    const auto name = id.find_last_of("/:");
+    if (name != std::string::npos) id.erase(0, name + 1);
+    std::transform(id.begin(), id.end(), id.begin(), [](unsigned char ch) { return ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch; });
+    const std::string suffix = ".desktop";
+    if (id.size() > suffix.size() && !id.compare(id.size() - suffix.size(), suffix.size(), suffix)) id.resize(id.size() - suffix.size());
+    const auto snap = id.substr(0, id.find('_'));
+    return std::any_of(names.begin(), names.end(), [&](const char* known) { return id == known || snap == known; });
+}
+
+// VS Code and its derivatives, whose terminal is xterm.js inside the same
+// window as the editor.
+inline bool codeApplication(const std::string& id) {
+    return knownApplication(id, {"code", "code-insiders", "code-oss", "codium", "vscodium", "cursor", "windsurf", "antigravity",
+        "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.visualstudio.code", "com.vscodium.codium"});
+}
+
+// Firefox and the programs built from it.
+inline bool firefoxApplication(const std::string& id) {
+    return knownApplication(id, {"firefox", "firefox-esr", "firefox-developer-edition", "firefox-nightly", "org.mozilla.firefox",
+        "thunderbird", "org.mozilla.thunderbird", "librewolf", "io.gitlab.librewolf-community", "waterfox", "net.waterfox.waterfox",
+        "floorp", "one.ablaze.floorp", "zen", "zen-browser", "app.zen_browser.zen", "torbrowser"});
+}
+}
