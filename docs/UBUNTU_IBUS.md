@@ -7,7 +7,7 @@ và engine tiếng Việt dùng chung mã với bản Fcitx5. Có hai chế đ�
 ## Cài đặt
 
 ```bash
-sudo apt install ./openkey-ibus_3.1.0~alpha.5-1_amd64.deb
+sudo apt install ./openkey-ibus_3.1.0~alpha.7-1_amd64.deb
 ```
 
 Gói `openkey-ibus` thay thế gói `openkey` (bản Fcitx5), vì hai gói cài cùng
@@ -135,10 +135,18 @@ riêng; không đụng tới bộ gõ của phiên đang dùng.
 
 `scripts/linux-ibus-lab/session.sh <engine> <ứng dụng>` gõ vào ứng dụng thật trong một
 phiên GNOME ẩn, có HOME, D-Bus và IBus riêng, nên không đụng tới desktop đang dùng.
-Ứng dụng: `gtk terminal chrome omnibox firefox code code-kitty writer`. Cần extension
-OpenKey Application Identity đã cài ở `/usr/share` (gói deb có sẵn). Firefox bản
+Ứng dụng: `gtk terminal chrome omnibox firefox code code-kitty writer overview arcmenu`
+(`arcmenu` cần `LAB_ARCMENU=<thư mục extension ArcMenu>`). Phiên này
+dùng extension OpenKey Application Identity trong mã nguồn. Firefox bản
 snap không chạy được trong phiên này: tải bản của mozilla.org và đặt
 `LAB_FIREFOX=<thư mục>/firefox`.
+
+## Nghiệm thu desktop (alpha.7, 29/12/2026)
+
+GNOME Wayland, chế độ Direct, `scripts/linux-desktop-qa/ibus.py overview`, ba lượt với
+ô tìm kiếm của ArcMenu mở bằng phím Super: 14/15, 15/15, 15/15. Ca trượt là một lần đọc
+Text Editor về trống, chưa rõ nguyên nhân, không lặp lại. Ô tìm kiếm của GNOME (thử
+trên alpha.6): 15/15.
 
 ## Nghiệm thu desktop (alpha.5, 25/12/2026)
 
@@ -181,6 +189,11 @@ diện ứng dụng GNOME**, cùng extension `openkey-app-identity` đi kèm gó
   [Lệnh cài đặt trên GNOME](#lệnh-cài-đặt-trên-gnome)).
 - Khi `per-window` bật, cửa sổ mới có thể mở bằng nguồn nhập khác; ghi nhớ chỉ có
   tác dụng sau khi chuyển sang OpenKey.
+- Ô tìm kiếm mở bằng phím Super có chế độ riêng như một ứng dụng: ô của GNOME từ
+  alpha.6, ô của ArcMenu từ alpha.7. Hai ô dùng chung một chế độ, tên
+  trong danh sách là "Ô tìm kiếm GNOME (phím Super)". Lần đầu mở, ô này lấy chế độ
+  đang dùng; đổi chế độ trước hoặc trong khi gõ chỉ đổi của ô tìm kiếm. Sau khi
+  nâng cấp cần đăng xuất rồi đăng nhập lại để GNOME nạp extension mới.
 
 ## Giới hạn đã biết
 
@@ -191,6 +204,8 @@ diện ứng dụng GNOME**, cùng extension `openkey-app-identity` đi kèm gó
 - Nếu tiêu điểm bị lấy đi khi từ còn gạch chân (cửa sổ khác tự bật lên), ứng dụng
   GTK, Firefox và LibreOffice bỏ từ đó. Alt+Tab không bị. Từ alpha.2, bấm
   Ctrl/Alt/Super chốt từ trước nên mở Overview bằng Super không làm mất từ.
+- Ô tìm kiếm GNOME: nếu đóng nó khi chữ còn được bôi chọn (`Ctrl+A`), lần tìm sau
+  mất một chữ ở từ đầu. Đây là lỗi của GNOME Shell 50, gõ tiếng Anh cũng bị.
 - GNOME giữ nguồn nhập, có thể riêng cho từng cửa sổ (`per-window`). Tray và giao
   diện đổi kiểu gõ và Việt/Anh của OpenKey, không đổi nguồn nhập của cửa sổ; dùng
   `Super+Space` cho việc đó.

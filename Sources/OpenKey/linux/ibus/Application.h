@@ -67,6 +67,7 @@ private:
     bool remembersBridge() const { return remembers() && settings_.enabled("UseGnomeApplicationIdentity"); }
     bool styled() const; // the style depends on the application
     void identify(bool restore);
+    void identifyOverview(); // while no text field has the focus
     void restoreFor(const std::string& key);
     void rememberChoice();
     std::string token() const;

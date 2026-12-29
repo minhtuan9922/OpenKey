@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {XML} from '../tools/gnome-app-identity/protocol.js';
-import {FocusState, validAppId} from '../tools/gnome-app-identity/focusState.js';
+import {FocusState, OVERVIEW_ID, validAppId} from '../tools/gnome-app-identity/focusState.js';
 for (const id of ['', 'window:12', '../chrome.desktop', 'gnome-shell', 'a.desktop' + String.fromCharCode(10), 'x'.repeat(121) + '.desktop'])
     assert.equal(validAppId(id), false);
 assert.equal(validAppId('google-chrome.desktop'), true);
+assert.equal(validAppId(OVERVIEW_ID), true);
 const state = new FocusState('session');
 const first = {}, second = {};
 assert.equal(state.update('google-chrome.desktop', first), true);
@@ -30,7 +31,9 @@ const display = new Signals();
 display.focus_window = first;
 const mode = new Signals();
 Object.assign(mode, {currentMode: 'ubuntu', isLocked: false, isGreeter: false, hasWindows: true});
-const overview = new Signals(); overview.visible = false;
+const overview = new Signals(); overview.visible = overview.visibleTarget = false;
+const stage = new Signals(), arcMenu = {menuButton: {isOpen: false}};
+const arcMenuExtension = {stateObj: {menuControllers: [arcMenu]}};
 let exported = 0, unexported = 0, changed = 0;
 const source = fs.readFileSync(new URL('../tools/gnome-app-identity/extension.js', import.meta.url), 'utf8')
     .replace(/^import .*;\n/gm, '').replace('export default class', 'globalThis.TestExtension = class');
@@ -41,16 +44,49 @@ const sandbox = {
     }}},
     GLib: {uuid_string_random: () => '12345678-1234-1234-1234-123456789abc'},
     Shell: {WindowTracker: {get_default: () => ({get_window_app: () => ({get_id: () => 'code.desktop'})})}},
-    Extension: class {}, Main: {sessionMode: mode, overview, modalCount: 0},
-    global: {display}, FocusState, XML,
+    Extension: class {}, Main: {sessionMode: mode, overview, modalCount: 0,
+        extensionManager: {lookup: id => id === 'arcmenu@arcmenu.com' ? arcMenuExtension : undefined}},
+    global: {display, stage}, FocusState, OVERVIEW_ID, XML,
 };
 vm.runInNewContext(source, sandbox);
 const extension = new sandbox.TestExtension(); extension.enable();
 assert.equal(exported, 1);
 assert.equal(extension.GetFocus()[0], 'code.desktop');
-overview.visible = true; overview.fire('showing');
+let before = changed;
+overview.visible = overview.visibleTarget = true; overview.fire('showing');
+assert.equal(changed, ++before);
+const [shown, , shownSerial] = extension.GetFocus();
+assert.equal(shown, OVERVIEW_ID);
+sandbox.Main.modalCount = 1; // the overview's own grab
+assert.equal(extension.GetFocus()[0], OVERVIEW_ID);
+assert.equal(extension.GetFocus()[2], shownSerial);
+sandbox.Main.modalCount = 2; // a dialog above it
 assert.equal(extension.GetFocus()[0], '');
+sandbox.Main.modalCount = 1;
+mode.isLocked = true;
+assert.equal(extension.GetFocus()[0], '');
+mode.isLocked = false;
+assert.equal(extension.GetFocus()[0], OVERVIEW_ID);
+before = changed;
+overview.visibleTarget = false; overview.fire('hiding'); // still visible, a window may have the focus
+assert.equal(changed, before + 1);
+assert.equal(extension.GetFocus()[0], '');
+sandbox.Main.modalCount = 0;
 overview.visible = false; overview.fire('hidden');
+assert.equal(extension.GetFocus()[0], 'code.desktop');
+before = changed;
+stage.fire('notify::key-focus'); // nothing opened
+assert.equal(changed, before);
+arcMenu.menuButton.isOpen = true; sandbox.Main.modalCount = 1; stage.fire('notify::key-focus');
+assert.equal(changed, ++before);
+assert.equal(extension.GetFocus()[0], OVERVIEW_ID);
+stage.fire('notify::key-focus'); // moving inside the menu
+assert.equal(changed, before);
+arcMenu.menuButton.isOpen = false; sandbox.Main.modalCount = 0; stage.fire('notify::key-focus');
+assert.equal(changed, ++before);
+assert.equal(extension.GetFocus()[0], 'code.desktop');
+arcMenuExtension.stateObj = undefined; // disabled
+assert.equal(extension.GetFocus()[0], 'code.desktop');
 mode.isLocked = true; mode.fire('updated');
 assert.equal(extension.GetFocus()[0], '');
 mode.isLocked = false; mode.fire('updated');
@@ -61,5 +97,5 @@ assert.equal(extension.GetFocus()[0], 'code.desktop');
 assert(changed > 0);
 extension.disable();
 assert.equal(unexported, 1);
-assert.equal(display.handlers.size + mode.handlers.size + overview.handlers.size, 0);
+assert.equal(display.handlers.size + stage.handlers.size + mode.handlers.size + overview.handlers.size, 0);
 console.log('GNOME metadata state, focus/window identity, lock/overview/modal and extension lifecycle passed');
