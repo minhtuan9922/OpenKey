@@ -177,7 +177,12 @@ private:
         // Terminals look like editors in some applications: know which it is first.
         if (program_ == "gnome-shell" && application->identity().empty()) return Channel::Preedit;
         if (terminal_) return Channel::Terminal;
-        if (!(engine_->client_capabilities & IBUS_CAP_SURROUNDING_TEXT)) return Channel::Preedit;
+        if (!reports()) {
+            // After a change of window VS Code offers its text only once a key was
+            // typed: its editor right after the first letter, its terminal not at all.
+            return program_ == "gnome-shell" && field_ != Channel::Surrounding && openkey::codeApplication(application->identity()) ?
+                field_ : Channel::Preedit;
+        }
         // Firefox reports the text from before each edit, or nothing, and GNOME does not
         // forward it a Backspace: no deletion there is safe.
         if (openkey::firefoxApplication(application->identity())) return Channel::Preedit;
@@ -187,6 +192,7 @@ private:
         // editor reports it. A terminal's field starts empty.
         return field_ == Channel::Probe && !blank_ ? Channel::Surrounding : field_;
     }
+    bool reports() const { return engine_->client_capabilities & IBUS_CAP_SURROUNDING_TEXT; }
     bool directKey(const openkey::TypingKey& key) {
         if (key.shortcut || key.kind == openkey::TypingKey::Kind::Escape) edit(true);
         const bool starting = direct_.empty();
@@ -195,7 +201,8 @@ private:
             if (!starting) return true; // waits for the verdict
             direct_.typedNatively(key.symbol);
             stopWaiting();
-            waiting_ = g_timeout_add(probeTimeout, [](gpointer data) -> gboolean {
+            // A window that just got the focus may be slower to answer.
+            waiting_ = g_timeout_add(reports() ? probeTimeout : wakingTimeout, [](gpointer data) -> gboolean {
                 auto& self = *static_cast<Engine*>(data);
                 self.waiting_ = 0;
                 self.channel_ = self.field_ = Channel::CodeTerminal;
@@ -281,6 +288,7 @@ private:
     static constexpr guint confirmationTimeout = 500; // ms
     static constexpr guint silentTimeout = 100;
     static constexpr guint probeTimeout = 150;
+    static constexpr guint wakingTimeout = 250;
     static constexpr guint insertionGap = 20;
     static constexpr guint terminalGap = 10;
     static constexpr guint reportsSettle = 4;

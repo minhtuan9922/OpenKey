@@ -7,7 +7,7 @@ và engine tiếng Việt dùng chung mã với bản Fcitx5. Có hai chế đ�
 ## Cài đặt
 
 ```bash
-sudo apt install ./openkey-ibus_3.1.0~alpha.7-1_amd64.deb
+sudo apt install ./openkey-ibus_3.1.0~alpha.8-1_amd64.deb
 ```
 
 Gói `openkey-ibus` thay thế gói `openkey` (bản Fcitx5), vì hai gói cài cùng
@@ -107,7 +107,13 @@ Giới hạn:
 - Terminal chạy trong trang web (Chrome, Firefox) không phân biệt được với ô nhập
   thường, nên sẽ gõ sai dấu. Thêm quy tắc Preedit cho trình duyệt nếu cần.
 - VS Code với `editor.accessibilitySupport` là `on` làm terminal bỏ các lần sửa.
-- Từ đầu tiên ngay sau khi chuyển cửa sổ có thể vẫn có gạch chân.
+- Sau khi chuyển cửa sổ sang VS Code, từ đầu tiên trong terminal hiện trễ tới 250 ms
+  (chữ đầu hiện ngay): VS Code chỉ cho biết đó là editor hay terminal sau phím đầu.
+  Trước alpha.8 từ này có gạch chân, và trong terminal có thể làm sai từ kế tiếp.
+- Gõ trong khoảng vài chục ms ngay sau khi chuyển cửa sổ, khi GNOME chưa cho biết tên
+  ứng dụng, thì từ đầu tiên vẫn có thể có gạch chân.
+- Chế độ có gạch chân (Preedit) trong terminal VS Code: sau khi chuyển cửa sổ, vài từ
+  đầu có thể bị lặp hoặc mất chữ (`đangđang`). Chưa sửa; dùng Direct cho VS Code.
 
 ## Kiến trúc
 
@@ -135,11 +141,18 @@ riêng; không đụng tới bộ gõ của phiên đang dùng.
 
 `scripts/linux-ibus-lab/session.sh <engine> <ứng dụng>` gõ vào ứng dụng thật trong một
 phiên GNOME ẩn, có HOME, D-Bus và IBus riêng, nên không đụng tới desktop đang dùng.
-Ứng dụng: `gtk terminal chrome omnibox firefox code code-kitty writer overview arcmenu`
+Ứng dụng: `gtk terminal chrome omnibox firefox code code-kitty writer overview arcmenu switch`
 (`arcmenu` cần `LAB_ARCMENU=<thư mục extension ArcMenu>`). Phiên này
 dùng extension OpenKey Application Identity trong mã nguồn. Firefox bản
 snap không chạy được trong phiên này: tải bản của mozilla.org và đặt
 `LAB_FIREFOX=<thư mục>/firefox`.
+
+## Nghiệm thu desktop (alpha.8, 29/12/2026)
+
+GNOME Wayland, chế độ Direct, ydotool, kịch bản tạm: Alt+Tab từ Text Editor rồi gõ ngay
+hoặc sau 0,3 và 1 giây. VS Code editor 4/4, terminal VS Code (kitty) 4/4, Chrome 3/3, không
+lần nào hiện gạch chân. Engine mới được nạp bằng `ibus restart`, không cần đăng xuất vì
+extension không đổi.
 
 ## Nghiệm thu desktop (alpha.7, 29/12/2026)
 

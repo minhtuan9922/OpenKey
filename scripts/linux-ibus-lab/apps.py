@@ -1,5 +1,5 @@
 """Types Vietnamese into one real application and compares what it holds.
-Applications: gtk, terminal, chrome, omnibox, firefox, code, code-kitty, writer, overview, arcmenu.
+Applications: gtk, terminal, chrome, omnibox, firefox, code, code-kitty, writer, overview, arcmenu, switch.
 arcmenu needs LAB_ARCMENU, the directory of that extension; it replaces the overview on the Super key.
 firefox needs LAB_FIREFOX, the program of a build from mozilla.org: the snap cannot run here."""
 import ast, json, os, re, subprocess, sys, time
@@ -113,7 +113,7 @@ def omnibox():
             if actual != expected: print("FAIL omnibox", ms, repr(keys), repr(actual))
 
 
-def code(kitty=False):
+def code(kitty=False, switching=False):
     work, user, tty = ROOT + "/work", ROOT + "/code", ROOT + "/tty"
     os.makedirs(work); os.makedirs(user + "/User"); document = work + "/a.txt"; open(document, "w").close()
     open(ROOT + "/rec.py", "w").write(RECORDER)
@@ -140,12 +140,40 @@ def code(kitty=False):
         tap(29, 2); typed("x")
         if wait(lambda: get(), 1.5): break
     else: raise SystemExit("the editor never took a key")
+    if switching: return switch(get, line)
     for turn in ("first", "second"):  # the field is told apart again after each focus change
         sentences(f"editor {turn}", clearing(get), get)
         tap(29, 41); wait(lambda: read(tty) is not None); time.sleep(1.5)
         sentences(f"terminal {turn}", forget, line, "\n")
         tap(29, 2); time.sleep(1)
     if not kitty: editing("editor", clearing(get), get, EDITING)
+
+
+def switch(editor, line):
+    """The first words after Alt+Tab, in the editor and the terminal of VS Code: right and never underlined."""
+    out, log = ROOT + "/field", ROOT + "/preedit"
+    address = subprocess.check_output(["ibus", "address"], text=True).strip()
+    processes.append(subprocess.Popen(["dbus-monitor", "--address", address, "interface='org.freedesktop.IBus.Engine',member='UpdatePreeditText'"],
+                                      stdout=open(log, "w"), stderr=subprocess.DEVNULL))
+    run("python3", HERE + "/field.py", out); wait(lambda: read(out) == ""); ready("org.openkey.Field")
+
+    def change():
+        before = focused(); tap(56, 15); wait(lambda: focused() not in ("", before), 5)
+
+    for place in ("editor", "terminal"):
+        if place == "terminal": tap(29, 41); wait(lambda: read(ROOT + "/tty") is not None); time.sleep(1.5)
+        else: change(); time.sleep(0.5); clearing(editor)()
+        # Sooner than this GNOME may not have named the application yet: a known limit.
+        for delay, ms in ((0.15, 60), (0.15, 12), (0.3, 60), (0.3, 12), (1, 40)):
+            for target in ("field", place):
+                change(); time.sleep(delay); size = len(read(log)); keys, expected = SENTENCES[0]
+                past = {"field": lambda: read(out), "editor": editor, "terminal": lambda: ""}[target]()
+                typed(keys, ms); time.sleep(0.6)
+                if target == "terminal": tap(28); time.sleep(0.3)
+                text = {"field": lambda: read(out), "editor": editor, "terminal": line}[target]()[len(past):]
+                clean = PREEDIT or "boolean true" not in read(log)[size:]
+                results.append(text == expected and clean)
+                if not results[-1]: print("FAIL switch", target, delay, ms, repr(text), "" if clean else "underlined")
 
 
 def writer():
@@ -219,7 +247,7 @@ def overview():
 
 
 APPS = {"overview": overview, "arcmenu": overview, "gtk": gtk, "terminal": terminal, "chrome": chrome, "omnibox": omnibox, "firefox": firefox, "code": code,
-        "code-kitty": lambda: code(True), "writer": writer}
+        "code-kitty": lambda: code(True), "switch": lambda: code(switching=True), "writer": writer}
 APPS[sys.argv[1]]()
 print(f"{sys.argv[1]}: {sum(results)}/{len(results)}")
 sys.exit(0 if results and all(results) else 1)

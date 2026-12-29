@@ -69,7 +69,8 @@ checks the Super key, the tray menu, per-application memory and the search field
 
 Typing into real applications in a hidden GNOME session, away from the desktop
 (IBus edition; apps: gtk terminal chrome omnibox firefox code code-kitty writer
-overview, the search field of the Super key; arcmenu, with LAB_ARCMENU=<its directory>):
+overview, the search field of the Super key; arcmenu, with LAB_ARCMENU=<its directory>;
+switch, the first words in VS Code after Alt+Tab):
 `bash scripts/linux-ibus-lab/session.sh <ibus-engine-openkey> <app> [Preedit|Direct]`
 
 It builds/tests addon + service + settings, packages the GNOME extension,
