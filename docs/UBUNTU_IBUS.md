@@ -7,7 +7,7 @@ và engine tiếng Việt dùng chung mã với bản Fcitx5. Có hai chế đ�
 ## Cài đặt
 
 ```bash
-sudo apt install ./openkey-ibus_3.1.0~alpha.8-1_amd64.deb
+sudo apt install ./openkey-ibus_3.1.0~alpha.9-1_amd64.deb
 ```
 
 Gói `openkey-ibus` thay thế gói `openkey` (bản Fcitx5), vì hai gói cài cùng
@@ -83,11 +83,12 @@ extension OpenKey Application Identity (đi kèm gói); không cần bật nhớ
 Muốn một ứng dụng vẫn dùng gạch chân, thêm quy tắc Preedit cho nó.
 
 Mọi chữ của từ đều gửi qua IBus, không trộn với phím gốc, nên thứ tự giữ nguyên khi
-gõ nhanh. Cách sửa chữ tùy ô nhập:
+gõ nhanh. Ngoại lệ là chữ đầu tiên của từ trong Chrome và VS Code (xem bảng). Cách sửa chữ tùy ô nhập:
 
 | Ô nhập | Cách sửa |
 | --- | --- |
 | Có surrounding text (GTK, Chrome, LibreOffice, editor VS Code) | Xóa rồi chèn. Lệnh xóa chờ ứng dụng báo lại lần sửa trước, tối đa 500 ms (100 ms nếu ứng dụng đã một lần im lặng), vì GNOME đổi số ký tự ra byte theo nội dung ứng dụng báo gần nhất |
+| Chrome, Chromium, Edge, Brave, Vivaldi, Opera và ứng dụng web cài từ đó | Như trên, nhưng chữ đầu mỗi từ đi bằng phím gốc. Chrome biến chữ do bộ gõ gửi thành văn bản không có `keydown`, nên trước alpha.9 ô đang chọn của Google Sheets không nhận chữ nếu chưa nhấp đúp |
 | Khai báo là terminal (Ptyxis, GNOME Terminal) | Một lần gửi gồm các ký tự DEL và phần chữ mới |
 | Terminal VS Code, Cursor, VSCodium… | Như trên, sau khi phân biệt với editor: chữ đầu tiên đi bằng phím gốc, chỉ editor báo lại. Từ đầu tiên sau khi vào terminal hiện trễ 150 ms |
 | Firefox và các bản dựng từ Firefox, Thunderbird | Dùng gạch chân. Firefox báo nội dung chậm một nhịp hoặc không báo, và GNOME không chuyển phím Backspace của bộ gõ, nên không có cách xóa chữ nào chắc chắn |
@@ -141,11 +142,17 @@ riêng; không đụng tới bộ gõ của phiên đang dùng.
 
 `scripts/linux-ibus-lab/session.sh <engine> <ứng dụng>` gõ vào ứng dụng thật trong một
 phiên GNOME ẩn, có HOME, D-Bus và IBus riêng, nên không đụng tới desktop đang dùng.
-Ứng dụng: `gtk terminal chrome omnibox firefox code code-kitty writer overview arcmenu switch`
-(`arcmenu` cần `LAB_ARCMENU=<thư mục extension ArcMenu>`). Phiên này
+Ứng dụng: `gtk terminal chrome cell omnibox firefox code code-kitty writer overview arcmenu switch`
+(`cell` mô phỏng ô đang chọn của bảng tính: chỉ nhận chữ sau `keydown`;
+`arcmenu` cần `LAB_ARCMENU=<thư mục extension ArcMenu>`). Phiên này
 dùng extension OpenKey Application Identity trong mã nguồn. Firefox bản
 snap không chạy được trong phiên này: tải bản của mozilla.org và đặt
 `LAB_FIREFOX=<thư mục>/firefox`.
+
+## Nghiệm thu desktop (alpha.9, 29/12/2026)
+
+Người dùng xác nhận gõ được trên Google Sheets thật sau khi cài. Phiên GNOME ẩn: `cell`
+26/26 (engine alpha.8: 0/26), `chrome` 66/66, `omnibox` 8/8, `code` 76/76, `gtk` 42/42.
 
 ## Nghiệm thu desktop (alpha.8, 29/12/2026)
 

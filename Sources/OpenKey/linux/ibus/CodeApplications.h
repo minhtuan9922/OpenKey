@@ -29,4 +29,14 @@ inline bool firefoxApplication(const std::string& id) {
         "thunderbird", "org.mozilla.thunderbird", "librewolf", "io.gitlab.librewolf-community", "waterfox", "net.waterfox.waterfox",
         "floorp", "one.ablaze.floorp", "zen", "zen-browser", "app.zen_browser.zen", "torbrowser"});
 }
+
+// Chrome and the browsers built from Chromium, with the web applications they install.
+inline bool chromiumApplication(const std::string& id) {
+    const auto name = id.substr(id.find_last_of("/:") + 1); // npos + 1 is 0
+    for (const std::string prefix : {"chrome-", "msedge-", "brave-", "chromium-", "vivaldi-"})
+        if (!name.compare(0, prefix.size(), prefix)) return true;
+    return knownApplication(id, {"google-chrome", "google-chrome-beta", "google-chrome-unstable", "com.google.chrome",
+        "chromium", "org.chromium.chromium", "brave", "com.brave.browser", "microsoft-edge", "com.microsoft.edge",
+        "vivaldi", "com.vivaldi.vivaldi", "opera", "com.opera.opera"});
+}
 }

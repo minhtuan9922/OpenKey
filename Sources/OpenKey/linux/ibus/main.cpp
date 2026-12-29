@@ -211,6 +211,15 @@ private:
             }, this);
             return false;
         }
+        // Chrome turns a commit into text without a key press, and a selected cell
+        // of Google Sheets starts editing only at a key press.
+        if (handled && starting && channel_ == Channel::Surrounding && program_ == "gnome-shell" &&
+            openkey::chromiumApplication(application->identity())) {
+            direct_.typedNatively(key.symbol);
+            editedAt_ = g_get_monotonic_time();
+            edit(false); // the letter may already need a correction, such as w to ư
+            return false;
+        }
         edit(!handled); // a native key follows: everything before it must be there
         return handled;
     }
