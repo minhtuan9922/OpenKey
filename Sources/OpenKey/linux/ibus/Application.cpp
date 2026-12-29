@@ -6,6 +6,8 @@ namespace {
 constexpr const char* settingsFile = "ibus.conf";
 constexpr const char* hotkeysFile = "ibus-hotkeys.conf";
 constexpr const char* memoryFile = "ibus-app-memory.conf";
+// The search field of GNOME's overview, as the extension names it.
+constexpr const char* overviewKey = "gnome:org.gnome.Shell.Overview.desktop";
 }
 
 Application::Application(std::string configDirectory)
@@ -15,7 +17,8 @@ Application::Application(std::string configDirectory)
           // restore only if the first request never completed.
           key_.clear();
           identity_.clear();
-          if (focused_ && usesBridge(focused_)) identify(restorePending_);
+          if (!focused_) identifyOverview();
+          else if (usesBridge(focused_)) identify(restorePending_);
       }) {
     settings_.load(readKeyValues(directory_ + "/" + settingsFile));
     hotkeys_.load(readKeyValues(directory_ + "/" + hotkeysFile));
@@ -68,7 +71,7 @@ void Application::focusIn(EngineView* view) {
     restorePending_ = choicePending_ = false;
     // No text field: the application left behind keeps its claim on a choice.
     focused_ = view->placeholder() ? nullptr : view;
-    if (!focused_) return;
+    if (!focused_) { identifyOverview(); return; }
     if (view->sensitive()) return;
     if (ApplicationRules::identifiable(view->program())) {
         identity_ = view->program();
@@ -100,6 +103,17 @@ void Application::identify(bool restore) {
         if (choicePending_) { choicePending_ = false; rememberChoice(); return; }
         // Never switch under a word, or once typing began while waiting.
         if (first && keys_ == keysAtFocus_ && !focused_->typing()) restoreFor(key);
+    });
+}
+void Application::identifyOverview() {
+    if (!remembersBridge()) return;
+    gnome_.resolve([this](const std::string& key) {
+        if (focused_) return;
+        // The search field gets the focus only with its first key. Take its mode
+        // now, so that key is typed in it and a choice made before belongs to it.
+        if (key == overviewKey) restoreFor(key);
+        // Closed over a window without a text field: the claim ends.
+        else if (!key.empty() && lastKey_ == overviewKey) lastKey_ = key;
     });
 }
 std::string Application::token() const {

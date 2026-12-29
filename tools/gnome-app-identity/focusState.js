@@ -3,6 +3,8 @@ export function validAppId(id) {
     return typeof id === 'string' && id.length <= 120 && !/[^A-Za-z0-9_.-]/.test(id) &&
         /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.desktop$/.test(id);
 }
+// The search field of the Super key (overview or ArcMenu) has no window or desktop file.
+export const OVERVIEW_ID = 'org.gnome.Shell.Overview.desktop';
 export class FocusState {
     constructor(session) {
         this.session = session;

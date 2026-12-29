@@ -1,5 +1,6 @@
 """Types Vietnamese into one real application and compares what it holds.
-Applications: gtk, terminal, chrome, omnibox, firefox, code, code-kitty, writer.
+Applications: gtk, terminal, chrome, omnibox, firefox, code, code-kitty, writer, overview, arcmenu.
+arcmenu needs LAB_ARCMENU, the directory of that extension; it replaces the overview on the Super key.
 firefox needs LAB_FIREFOX, the program of a build from mozilla.org: the snap cannot run here."""
 import ast, json, os, re, subprocess, sys, time
 from lab import *
@@ -163,7 +164,61 @@ def writer():
             if not results[-1]: print("FAIL writer", type_it.__name__, ms, repr(actual))
 
 
-APPS = {"gtk": gtk, "terminal": terminal, "chrome": chrome, "omnibox": omnibox, "firefox": firefox, "code": code,
+def overview():
+    """The search field of GNOME remembers its own typing mode, apart from the application behind."""
+    name, field, out = "org.gnome.Shell.Overview.desktop", "org.openkey.Field.desktop", ROOT + "/field"
+    controller = ("org.openkey.IBus", "/controller", "org.openkey.IBus.Controller1")
+    get = lambda: read(out)
+    run("python3", HERE + "/field.py", out); wait(lambda: get() == ""); ready("org.openkey.Field")
+
+    def expect(label, actual, wanted):
+        results.append(actual == wanted)
+        if actual != wanted: print("FAIL overview", label, repr(actual), "expected", repr(wanted))
+
+    def mode(): return call(*controller, "CurrentInputMethod").unpack()[0]
+
+    def choose(method): call(*controller, "SetCurrentIM", GLib.Variant("(s)", (method,))); time.sleep(0.3)
+
+    def remembered():
+        table = str(call(*controller, "GetConfig", GLib.Variant("(s)", ("openkey://config/application-memory",))))
+        rows = re.search(r"'Entries': <'([^']*)'>", table).group(1).split(";")
+        return dict(tuple(bytes.fromhex(part).decode() for part in row.split(":")) for row in rows if row)
+
+    def enter():
+        tap(125); wait(lambda: focused() == name, 4); time.sleep(0.6); expect("identity", focused(), name)
+
+    def leave():
+        for _ in range(4):
+            if focused() == field: break
+            tap(1); time.sleep(0.7)
+        time.sleep(0.8); expect("identity after closing", focused(), field)
+
+    def search(keys):  # what the search field holds, carried over by the clipboard
+        typed(keys); time.sleep(0.5)
+        tap(107); tap(29, 30); time.sleep(0.1); tap(29, 46); time.sleep(0.3)
+        # GNOME loses a letter of the next search when this one ends with a selection. Wait: an End
+        # that arrives after Escape changes the workspace.
+        tap(107); time.sleep(0.3)
+        leave(); clearing(get)(); tap(29, 47); time.sleep(0.4)
+        return get()
+
+    enter(); expect("starts like the application", mode(), "openkey")
+    choose("keyboard-us"); expect("English", search("tieengs vieejt"), "tieengs vieejt")
+    expect("the application stays Vietnamese", mode(), "openkey")
+    clearing(get)(); typed("tieengs "); time.sleep(0.4); expect("typing in the application", get(), "tiếng ")
+    enter(); expect("English again", mode(), "keyboard-us")
+    expect("English text again", search("ddang"), "ddang")
+    choose("keyboard-us"); enter(); choose("openkey")
+    for ms in (40, 12):
+        for keys, expected in SENTENCES:
+            typed(keys, ms); time.sleep(0.3); expect("Vietnamese", search(""), expected)
+            enter(); expect("Vietnamese again", mode(), "openkey")
+    leave(); expect("the application stays English", mode(), "keyboard-us")
+    table = remembered()
+    expect("table", [table.get("gnome:" + key) for key in (name, field)], ["openkey-telex", "keyboard-us"])
+
+
+APPS = {"overview": overview, "arcmenu": overview, "gtk": gtk, "terminal": terminal, "chrome": chrome, "omnibox": omnibox, "firefox": firefox, "code": code,
         "code-kitty": lambda: code(True), "writer": writer}
 APPS[sys.argv[1]]()
 print(f"{sys.argv[1]}: {sum(results)}/{len(results)}")

@@ -79,6 +79,9 @@ QStringList dataDirectories() {
 
 Info lookup(const QString& application, const QStringList& dataDirs, const QString& locale) {
     if (!isDesktopId(application)) return {};
+    // Named by the OpenKey extension; GNOME has no desktop file for it.
+    if (application == QLatin1String("gnome:org.gnome.Shell.Overview.desktop"))
+        return {true, QStringLiteral("Ô tìm kiếm GNOME (phím Super)"), QStringLiteral("system-search")};
     const auto id = desktopFileId(application);
     if (id.size() <= 8 || id.contains('/') || id.contains(QLatin1String(".."))) return {};
     for (const auto& dir : dataDirs) {

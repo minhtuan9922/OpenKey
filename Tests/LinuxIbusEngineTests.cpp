@@ -635,6 +635,43 @@ void applicationMemory(IBusBus* bus, Settings& settings) {
     gnome.blur();
     shell.respond();
     returnsTo("terminal.desktop", "Telex", "A dropped choice reached the next application");
+    // GNOME's search field: named when the overview opens, focused only with its first key.
+    const char* overview = "org.gnome.Shell.Overview.desktop";
+    const auto modeOf = [&](const char* app) {
+        const auto name = std::string("gnome:") + app;
+        std::string hex;
+        char digits[3];
+        for (const unsigned char byte : name) { std::snprintf(digits, sizeof digits, "%02x", byte); hex += digits; }
+        const auto entries = settings.get(memory, "Entries");
+        const auto row = entries.find(hex + ":");
+        if (row == std::string::npos) return std::string();
+        const auto start = row + hex.size() + 1;
+        std::string method;
+        for (auto i = start; i < entries.size() && entries[i] != ';'; i += 2)
+            method += static_cast<char>(std::stoi(entries.substr(i, 2), nullptr, 16));
+        return method;
+    };
+    shell.move(overview);
+    require(waitFor([&] { return modeOf(overview) == "openkey-telex"; }), "The search field must start with the current mode");
+    settings.select("keyboard-us");
+    require(modeOf(overview) == "keyboard-us" && modeOf("terminal.desktop") == "openkey-telex",
+        "A choice before typing must belong to the search field");
+    gnome.clear();
+    gnome.focus();
+    gnome.type("tieengs ");
+    gnome.expect("tieengs ", "", "The first search must be English");
+    gnome.blur();
+    shell.move(""); // closing, or a panel menu
+    returnsTo("terminal.desktop", "Telex", "The mode of the search field leaked to the application");
+    shell.move(overview);
+    require(waitFor([&] { return settings.method() == "keyboard-us"; }), "The search field must return to English before its first key");
+    // Closed over a window without a text field: a choice belongs to that window.
+    shell.move("viewer.desktop");
+    settle();
+    settings.select("openkey");
+    require(modeOf("viewer.desktop") == "openkey-telex" && modeOf(overview) == "keyboard-us",
+        "The choice after closing went to the search field");
+    returnsTo("terminal.desktop", "Telex", "The terminal must stay Vietnamese");
     require(settings.set(addon, "{'RememberInputMethodPerApplication': <'False'>, 'UseGnomeApplicationIdentity': <'False'>}"), "Memory not disabled");
 }
 }

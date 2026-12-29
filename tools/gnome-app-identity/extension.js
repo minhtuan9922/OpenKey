@@ -3,7 +3,7 @@ import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {FocusState} from './focusState.js';
+import {FocusState, OVERVIEW_ID} from './focusState.js';
 import {XML} from './protocol.js';
 
 export default class OpenKeyAppIdentity extends Extension {
@@ -16,19 +16,41 @@ export default class OpenKeyAppIdentity extends Extension {
             this._connect(global.display, 'notify::focus-window');
             this._connect(Main.sessionMode, 'updated');
             this._connect(Main.overview, 'showing');
+            this._connect(Main.overview, 'hiding');
             this._connect(Main.overview, 'hidden');
+            // ArcMenu announces nothing, but takes and returns the key focus.
+            this._connect(global.stage, 'notify::key-focus', () => {
+                if (this._searching() !== (this._state.appId === OVERVIEW_ID))
+                    this._refresh(true);
+            });
             this._refresh(true);
         } catch (error) {
             this.disable();
             throw error;
         }
     }
-    _connect(object, signal) {
-        this._signals.push([object, object.connect(signal, () => this._refresh(true))]);
+    _connect(object, signal, callback = () => this._refresh(true)) {
+        this._signals.push([object, object.connect(signal, callback)]);
+    }
+    _searching() {
+        // The search is itself one modal; a second is a dialog or menu above it.
+        if (Main.sessionMode.isLocked || Main.sessionMode.isGreeter || !Main.sessionMode.hasWindows || Main.modalCount > 1)
+            return false;
+        // While the overview closes, a window may already have the focus: name neither.
+        if (Main.overview.visible)
+            return Main.overview.visibleTarget;
+        // ArcMenu, which can take over the Super key.
+        const menus = Main.extensionManager?.lookup('arcmenu@arcmenu.com')?.stateObj?.menuControllers;
+        return menus?.some(menu => menu.menuButton?.isOpen || menu._runnerMenu?.isOpen) ?? false;
     }
     _refresh(emit) {
-        const blocked = Main.sessionMode.isLocked || Main.sessionMode.isGreeter || !Main.sessionMode.hasWindows ||
-            Main.overview.visible || Main.modalCount > 0;
+        const unavailable = Main.sessionMode.isLocked || Main.sessionMode.isGreeter || !Main.sessionMode.hasWindows;
+        if (this._searching()) {
+            if (this._state.update(OVERVIEW_ID, Main.overview) && emit)
+                this._object?.emit_signal('Changed', null);
+            return;
+        }
+        const blocked = unavailable || Main.overview.visible || Main.modalCount > 0;
         const window = blocked ? null : global.display.focus_window;
         const app = window ? Shell.WindowTracker.get_default().get_window_app(window) : null;
         if (this._state.update(app?.get_id() ?? '', window, blocked) && emit)

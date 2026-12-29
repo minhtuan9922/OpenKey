@@ -12,7 +12,7 @@ if [[ -z "${LAB_ROOT:-}" ]]; then
     mkdir -p "$root"/{home/.config/glib-2.0/settings,home/.config/openkey,home/.local/share/applications,run,component}
     chmod 700 "$root/run"
     env -i PATH="$PATH" LANG=C.UTF-8 LAB_ROOT="$root" HOME="$root/home" TMPDIR="$root" \
-        ${LAB_FIREFOX:+LAB_FIREFOX="$LAB_FIREFOX" MOZ_ENABLE_WAYLAND=1} XDG_RUNTIME_DIR="$root/run" XDG_CONFIG_HOME="$root/home/.config" XDG_DATA_DIRS=/usr/local/share:/usr/share \
+        ${LAB_ARCMENU:+LAB_ARCMENU="$LAB_ARCMENU"} ${LAB_FIREFOX:+LAB_FIREFOX="$LAB_FIREFOX" MOZ_ENABLE_WAYLAND=1} XDG_RUNTIME_DIR="$root/run" XDG_CONFIG_HOME="$root/home/.config" XDG_DATA_DIRS=/usr/local/share:/usr/share \
         XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=keyfile NO_AT_BRIDGE=1 LIBGL_ALWAYS_SOFTWARE=1 \
         IBUS_COMPONENT_PATH="$root/component" IBUS_ADDRESS_FILE="$root/ibus-address" \
         dbus-run-session -- bash "${BASH_SOURCE[0]}" "$engine" "$@" 2>"$root/noise.log"
@@ -35,6 +35,15 @@ K
 printf '[Desktop Entry]\nType=Application\nName=Field\nExec=true\n' > "$HOME/.local/share/applications/org.openkey.Field.desktop"
 sed 's/Field/Firefox/' "$HOME/.local/share/applications/org.openkey.Field.desktop" > "$HOME/.local/share/applications/firefox.desktop"
 printf 'InputStyle=%s\nInputType=Telex\n' "$style" > "$HOME/.config/openkey/ibus.conf"
+[[ "$app" != overview && "$app" != arcmenu ]] || printf 'RememberInputMethodPerApplication=True\nUseGnomeApplicationIdentity=True\n' >> "$HOME/.config/openkey/ibus.conf"
+# The extension under test comes from the source tree, before an installed one.
+mkdir -p "$HOME/.local/share/gnome-shell/extensions"
+cp -r "$here/../../tools/gnome-app-identity" "$HOME/.local/share/gnome-shell/extensions/openkey-app-identity@openkey.local"
+if [[ "$app" == arcmenu ]]; then
+    cp -r "$LAB_ARCMENU" "$HOME/.local/share/gnome-shell/extensions/arcmenu@arcmenu.com" || exit 2
+    sed -i "s/^enabled-extensions=.*/enabled-extensions=['openkey-app-identity@openkey.local', 'arcmenu@arcmenu.com']/" "$HOME/.config/glib-2.0/settings/keyfile"
+    printf "[org/gnome/shell/extensions/arcmenu]\narcmenu-hotkey=['Super_L']\narcmenu-hotkey-overlay-key-enabled=true\nmenu-layout='11'\n" >> "$HOME/.config/glib-2.0/settings/keyfile"
+fi
 ibus-daemon --panel=disable --config=disable --cache=none > "$root/ibus.log" 2>&1 & daemon=$!
 gnome-shell --headless --no-x11 --wayland-display openkey-lab --virtual-monitor 1280x900 > "$root/shell.log" 2>&1 & shell=$!
 for _ in $(seq 200); do

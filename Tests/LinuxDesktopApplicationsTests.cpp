@@ -22,6 +22,11 @@ private slots:
         QCOMPARE(DesktopApplications::displayId("code"), QString("code"));
         QCOMPARE(DesktopApplications::displayId("gnome:.desktop"), QString("gnome:.desktop"));
     }
+    void namesTheOverviewSearchField() {
+        const auto info = DesktopApplications::lookup("gnome:org.gnome.Shell.Overview.desktop", {dir_.path()}, "vi_VN");
+        QVERIFY(info.found); // never shown as removed
+        QCOMPARE(info.name, QString::fromUtf8("Ô tìm kiếm GNOME (phím Super)"));
+    }
     void readsLocalizedNameAndIcon() {
         write("applications/org.example.App.desktop",
               "[Desktop Entry]\nType=Application\nName=Example\nName[vi]=Ví dụ\nName[de]=Beispiel\nIcon=example-icon\n"

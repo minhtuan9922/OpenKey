@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Desktop QA of the IBus edition: Super key, tray menu, per-application memory.
+"""Desktop QA of the IBus edition: Super key, tray menu, per-application memory, search field.
 
-    python3 scripts/linux-desktop-qa/ibus.py [super tray memory]
+    python3 scripts/linux-desktop-qa/ibus.py [super tray memory overview]
 Same requirements and safety rules as qa.py (hands off keyboard and mouse). Uses its own
 Text Editor and LibreOffice windows; close your own windows of these two applications first.
 Settings, the typing method and the remembered applications are put back afterwards.
@@ -10,6 +10,7 @@ import os, re, signal, subprocess, sys, tempfile, time
 import qa
 
 ADDON, MEMORY = "openkey://config/addon", "openkey://config/application-memory"
+OVERVIEW = "org.gnome.Shell.Overview.desktop"
 EDITOR, WRITER = "org.gnome.TextEditor.desktop", "libreoffice-writer.desktop"
 KEPT = ("InputType", "RememberInputMethodPerApplication", "UseGnomeApplicationIdentity")
 GLOBAL = "openkey://config/global"
@@ -140,6 +141,57 @@ def memory(tmp):
     check("memory: Writer back to Telex", switch(WRITER), "tieengs", "tiếng")
 
 
+def overview():
+    """The search field of the Super key keeps its own mode, apart from the application behind."""
+    configure(ADDON, InputType="Telex", RememberInputMethodPerApplication="True", UseGnomeApplicationIdentity="True")
+    target = editor()
+    identified(EDITOR); qa.im_set(True); time.sleep(0.5)
+    vietnamese = lambda: qa.ibus_call("CurrentInputMethod") == "('openkey',)"
+
+    def enter():
+        qa.guard(target); qa.key(125)
+        search = qa.wait_focus(OVERVIEW, target, 4)
+        return search
+
+    def leave():
+        for _ in range(4):
+            if qa.focus()[0] != OVERVIEW: break
+            qa.key(1); time.sleep(0.7)
+        time.sleep(0.8); qa.guard(target)
+
+    def searched(name, search, keys, expected, mode="type", speed=40):
+        try:
+            qa.type_keys(search, keys, mode, speed); time.sleep(0.5)
+            qa.key(107); qa.key(29, 30); time.sleep(0.1); qa.key(29, 46); time.sleep(0.4)
+            # GNOME loses a letter of the next search when this one ends with a selection. Wait: an End
+            # that arrives after Escape changes the workspace.
+            qa.key(107); time.sleep(0.3)
+        finally:
+            leave()
+        actual = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, timeout=5).stdout
+        report("overview: " + name, actual == expected, repr(actual))
+
+    try:
+        search = enter()
+        if vietnamese(): toggle(search)
+        report("overview: switching key before typing", not vietnamese())
+        qa.im_set(False); time.sleep(0.3)
+        searched("English", search, "tieengs vieejt", "tieengs vieejt")
+        check("overview: Editor stays Vietnamese", target, "tieengs", "tiếng")
+        search = enter(); report("overview: English again", not vietnamese())
+        searched("English text again", search, "ddang", "ddang")
+        toggle(target); check("overview: Editor set to English", target, "tieengs", "tieengs", english=True)
+        search = enter(); qa.im_set(True); time.sleep(0.3)
+        for i, (label, keys, expected, mode, speed) in enumerate(qa.CASES):
+            if i: search = enter()
+            report("overview: Vietnamese kept", vietnamese())
+            searched(label, search, keys, expected, mode, speed)
+        check("overview: Editor stays English", target, "tieengs", "tieengs", english=True)
+    finally:
+        if qa.focus()[0] == OVERVIEW: leave()
+    qa.clear(target)
+
+
 def main(selected):
     if not qa.IBUS: sys.exit("The IBus edition of OpenKey is not running.")
     settings = {name: config(ADDON, name) for name in KEPT}
@@ -149,7 +201,7 @@ def main(selected):
     with tempfile.TemporaryDirectory(prefix="openkey-desktop-qa-", ignore_cleanup_errors=True) as tmp:
         try:
             configure(ADDON, RememberInputMethodPerApplication="False")  # only the memory case turns it on
-            for name, case in (("super", super_key), ("tray", tray), ("memory", lambda: memory(tmp))):
+            for name, case in (("super", super_key), ("tray", tray), ("memory", lambda: memory(tmp)), ("overview", overview)):
                 if name not in selected: continue
                 try: case()
                 except (qa.FocusLost, RuntimeError) as error: report(name, False, str(error))
@@ -166,4 +218,4 @@ def main(selected):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:] or ["super", "tray", "memory"]))
+    sys.exit(main(sys.argv[1:] or ["super", "tray", "memory", "overview"]))

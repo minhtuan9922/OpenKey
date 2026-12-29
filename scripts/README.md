@@ -64,11 +64,12 @@ Desktop typing QA (GNOME Wayland session, ydotoold, wl-clipboard, OpenKey
 NativeDirect, GNOME extension `openkey-app-identity` enabled; keep hands off the
 keyboard while it runs): `python3 scripts/linux-desktop-qa/qa.py`. It opens test
 windows with temporary profiles and types only while the expected app is focused.
-IBus edition only: `python3 scripts/linux-desktop-qa/ibus.py [super tray memory]`
-checks the Super key, the tray menu and per-application memory.
+IBus edition only: `python3 scripts/linux-desktop-qa/ibus.py [super tray memory overview]`
+checks the Super key, the tray menu, per-application memory and the search field.
 
 Typing into real applications in a hidden GNOME session, away from the desktop
-(IBus edition; apps: gtk terminal chrome omnibox firefox code code-kitty writer):
+(IBus edition; apps: gtk terminal chrome omnibox firefox code code-kitty writer
+overview, the search field of the Super key; arcmenu, with LAB_ARCMENU=<its directory>):
 `bash scripts/linux-ibus-lab/session.sh <ibus-engine-openkey> <app> [Preedit|Direct]`
 
 It builds/tests addon + service + settings, packages the GNOME extension,

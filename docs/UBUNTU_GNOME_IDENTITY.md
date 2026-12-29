@@ -53,7 +53,9 @@ Endpoint trên session bus, tên có sẵn **org.gnome.Shell**:
 
 Nonce UUID mới cho mỗi lần enable; serial đổi khi cửa sổ/app/trạng thái thay
 đổi, kể cả hai cửa sổ cùng app. Khi lock screen, greeter, không có cửa sổ,
-overview hoặc Shell modal thì trả app ID rỗng. Hỗ trợ session mode kế thừa
+overview đang đóng hoặc Shell modal thì trả app ID rỗng. Overview đang mở trả
+`org.gnome.Shell.Overview.desktop`, để ô tìm kiếm có chế độ gõ riêng; menu
+ArcMenu đang mở cũng trả ID này. Hỗ trợ session mode kế thừa
 user của Ubuntu, không buộc tên mode phải là `user`.
 
 Addon chỉ gọi unique owner hiện tại của org.gnome.Shell, không tự khởi động
