@@ -7,7 +7,7 @@ và engine tiếng Việt dùng chung mã với bản Fcitx5. Có hai chế đ�
 ## Cài đặt
 
 ```bash
-sudo apt install ./openkey-ibus_3.1.0~alpha.9-1_amd64.deb
+sudo apt install ./openkey-ibus_3.1.0~alpha.10-1_amd64.deb
 ```
 
 Gói `openkey-ibus` thay thế gói `openkey` (bản Fcitx5), vì hai gói cài cùng
@@ -111,6 +111,10 @@ Giới hạn:
 - Sau khi chuyển cửa sổ sang VS Code, từ đầu tiên trong terminal hiện trễ tới 250 ms
   (chữ đầu hiện ngay): VS Code chỉ cho biết đó là editor hay terminal sau phím đầu.
   Trước alpha.8 từ này có gạch chân, và trong terminal có thể làm sai từ kế tiếp.
+- Discord, Slack, Claude và ứng dụng Electron khác cũng chỉ báo nội dung sau phím đầu.
+  Từ alpha.10 chữ đầu đi bằng phím gốc rồi chờ báo cáo (khoảng 10 ms, tối đa 250 ms), nên
+  không còn gạch chân. Ứng dụng chưa có trong danh sách `wakesLate` được nhận ra sau lần
+  gõ đầu, nên từ đầu tiên sau mỗi lần khởi động engine vẫn có thể có gạch chân.
 - Gõ trong khoảng vài chục ms ngay sau khi chuyển cửa sổ, khi GNOME chưa cho biết tên
   ứng dụng, thì từ đầu tiên vẫn có thể có gạch chân.
 - Chế độ có gạch chân (Preedit) trong terminal VS Code: sau khi chuyển cửa sổ, vài từ
@@ -142,12 +146,20 @@ riêng; không đụng tới bộ gõ của phiên đang dùng.
 
 `scripts/linux-ibus-lab/session.sh <engine> <ứng dụng>` gõ vào ứng dụng thật trong một
 phiên GNOME ẩn, có HOME, D-Bus và IBus riêng, nên không đụng tới desktop đang dùng.
-Ứng dụng: `gtk terminal chrome cell omnibox firefox code code-kitty writer overview arcmenu switch`
-(`cell` mô phỏng ô đang chọn của bảng tính: chỉ nhận chữ sau `keydown`;
+Ứng dụng: `gtk terminal chrome cell omnibox firefox code code-kitty writer overview arcmenu switch electron`
+(`electron` cần `LAB_ELECTRON=<thư mục ứng dụng Electron>`, ví dụ
+`~/.config/discord/app-<phiên bản>`; nó chạy trang thử trên một bản sao;
+`cell` mô phỏng ô đang chọn của bảng tính: chỉ nhận chữ sau `keydown`;
 `arcmenu` cần `LAB_ARCMENU=<thư mục extension ArcMenu>`). Phiên này
 dùng extension OpenKey Application Identity trong mã nguồn. Firefox bản
 snap không chạy được trong phiên này: tải bản của mozilla.org và đặt
 `LAB_FIREFOX=<thư mục>/firefox`.
+
+## Nghiệm thu desktop (alpha.10, 29/12/2026)
+
+Người dùng xác nhận gõ được trên Discord thật sau khi cài. Phiên GNOME ẩn: `electron`
+(engine Electron của Discord) 6/6 (engine alpha.9: 0/6), `switch` 20/20, `code` 76/76,
+`chrome` 66/66, `cell` 26/26, `gtk` 42/42, `terminal` 12/12.
 
 ## Nghiệm thu desktop (alpha.9, 29/12/2026)
 

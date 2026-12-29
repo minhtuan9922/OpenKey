@@ -667,6 +667,37 @@ void applicationMemory(IBusBus* bus, Settings& settings) {
             code.blur();
         }
     }
+    // Discord does the same. Other applications are known once they showed typed text.
+    for (const char* id : {"discord.desktop", "chat.desktop"}) {
+        Client chat(bus, "gnome-shell", Client::Kind::Editor);
+        chat.wakesLate = true;
+        shell.move(id);
+        for (int turn = 0; turn < 2; ++turn) {
+            chat.clear();
+            chat.focus();
+            require(waitFor([&] { return settings.get(memory, "CurrentApplication") == std::string("gnome:") + id; }), "Chat not identified");
+            settings.select("openkey");
+            chat.type("dda");
+            require(chat.preedit.empty() || (!turn && id[0] == 'c'), "The first word in a chat application is underlined");
+            chat.type("ng vieejt ");
+            settle(300);
+            chat.expect("đang việt ", "", "The first words in a chat application");
+            chat.blur();
+        }
+    }
+    {   // A field that never reports goes back to the underline.
+        Client silent(bus, "gnome-shell");
+        shell.move("discord.desktop");
+        silent.focus();
+        require(waitFor([&] { return settings.get(memory, "CurrentApplication") == "gnome:discord.desktop"; }), "Discord not identified");
+        silent.type("ddi");
+        settle(400);
+        silent.expect("đi", "", "The first word in a silent field");
+        silent.type(" vieejt");
+        silent.expect("đi ", "việt", "The next word in a silent field");
+        silent.type(" ");
+        silent.blur();
+    }
     // Chrome: a selected cell of Google Sheets starts editing only at a key press.
     for (const char* id : {"google-chrome.desktop", "chrome-abcdefgh-Default.desktop"}) {
         Client chrome(bus, "gnome-shell", Client::Kind::Editor);

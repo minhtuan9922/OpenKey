@@ -13,6 +13,8 @@ namespace {
 openkey::Application* application = nullptr;
 constexpr const char* englishKey = "InputMethod/English";
 constexpr const char* settingsKey = "OpenKeySettings";
+// Applications under GNOME that have shown the text typed into them.
+std::set<std::string> reporting;
 constexpr guint hiddenText = 1 << 12; // IBUS_INPUT_HINT_HIDDEN_TEXT, named since IBus 1.5.34
 
 // One IBus engine object. Its composition ends with the focus: IBus commits the
@@ -52,7 +54,7 @@ public:
         program_ = client ? client : "";
         drop();
         field_ = Channel::Probe;
-        blank_ = false;
+        blank_ = mute_ = false;
         nativeKeys_.clear();
         application->hotkeys().forget();
         application->enabled(this);
@@ -78,6 +80,8 @@ public:
         direct_.report(before, cursor != anchor);
         reportedAt_ = g_get_monotonic_time();
         silent_ = false;
+        if (program_ == "gnome-shell" && direct_.confirmed() && !direct_.empty() && !application->identity().empty())
+            reporting.insert(application->identity());
         if (channel_ == Channel::Probe) {
             if (!direct_.confirmed() || direct_.empty()) return;
             channel_ = field_ = Channel::Surrounding; // an editor shows what was typed
@@ -180,8 +184,11 @@ private:
         if (!reports()) {
             // After a change of window VS Code offers its text only once a key was
             // typed: its editor right after the first letter, its terminal not at all.
-            return program_ == "gnome-shell" && field_ != Channel::Surrounding && openkey::codeApplication(application->identity()) ?
-                field_ : Channel::Preedit;
+            const auto& id = application->identity();
+            if (program_ != "gnome-shell" || openkey::firefoxApplication(id)) return Channel::Preedit;
+            if (openkey::codeApplication(id)) return field_ != Channel::Surrounding ? field_ : Channel::Preedit;
+            // Discord and other Chromium programs do the same, without such a terminal.
+            return !mute_ && (openkey::wakesLate(id) || reporting.count(id)) ? Channel::Probe : Channel::Preedit;
         }
         // Firefox reports the text from before each edit, or nothing, and GNOME does not
         // forward it a Backspace: no deletion there is safe.
@@ -205,8 +212,16 @@ private:
             waiting_ = g_timeout_add(reports() ? probeTimeout : wakingTimeout, [](gpointer data) -> gboolean {
                 auto& self = *static_cast<Engine*>(data);
                 self.waiting_ = 0;
-                self.channel_ = self.field_ = Channel::CodeTerminal;
-                self.edit(false);
+                if (openkey::codeApplication(application->identity())) {
+                    self.channel_ = self.field_ = Channel::CodeTerminal;
+                    self.edit(false);
+                    return G_SOURCE_REMOVE;
+                }
+                // This field keeps silent: finish the word blindly, then underline.
+                self.channel_ = Channel::Surrounding;
+                self.mute_ = true;
+                reporting.erase(application->identity());
+                self.edit(true);
                 return G_SOURCE_REMOVE;
             }, this);
             return false;
@@ -373,6 +388,7 @@ private:
     Channel channel_ = Channel::Preedit;
     Channel field_ = Channel::Probe; // VS Code: what the focused field turned out to be
     bool blank_ = false;             // the field reported no text before the cursor
+    bool mute_ = false;              // it did not answer the first letter either
     std::set<guint> nativeKeys_;     // held keys the application received itself
     guint waiting_ = 0;
     bool silent_ = false; // the last wait for a report was in vain

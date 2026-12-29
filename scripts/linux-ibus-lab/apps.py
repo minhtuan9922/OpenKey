@@ -1,8 +1,9 @@
 """Types Vietnamese into one real application and compares what it holds.
-Applications: gtk, terminal, chrome, cell, omnibox, firefox, code, code-kitty, writer, overview, arcmenu, switch.
+Applications: gtk, terminal, chrome, cell, omnibox, firefox, code, code-kitty, writer, overview, arcmenu, switch, electron.
 arcmenu needs LAB_ARCMENU, the directory of that extension; it replaces the overview on the Super key.
+electron needs LAB_ELECTRON, the directory of an unpacked Electron application such as Discord; a copy of it runs a test page.
 firefox needs LAB_FIREFOX, the program of a build from mozilla.org: the snap cannot run here."""
-import ast, json, os, re, subprocess, sys, time
+import ast, json, os, re, shutil, subprocess, sys, time
 from lab import *
 
 SENTENCES = [("ddang gox tieengs vieejt ", "đang gõ tiếng việt "),
@@ -157,16 +158,48 @@ def code(kitty=False, switching=False):
     if not kitty: editing("editor", clearing(get), get, EDITING)
 
 
-def switch(editor, line):
-    """The first words after Alt+Tab, in the editor and the terminal of VS Code: right and never underlined."""
-    out, log = ROOT + "/field", ROOT + "/preedit"
-    address = subprocess.check_output(["ibus", "address"], text=True).strip()
+def preedits():
+    """Log every underlined text of the engine."""
+    log = ROOT + "/preedit"; address = subprocess.check_output(["ibus", "address"], text=True).strip()
     processes.append(subprocess.Popen(["dbus-monitor", "--address", address, "interface='org.freedesktop.IBus.Engine',member='UpdatePreeditText'"],
                                       stdout=open(log, "w"), stderr=subprocess.DEVNULL))
-    run("python3", HERE + "/field.py", out); wait(lambda: read(out) == ""); ready("org.openkey.Field")
+    return log
 
-    def change():
-        before = focused(); tap(56, 15); wait(lambda: focused() not in ("", before), 5)
+
+def change():
+    before = focused(); tap(56, 15); wait(lambda: focused() not in ("", before), 5)
+
+
+def electron():
+    """The first words in an Electron application after Alt+Tab: right and never underlined."""
+    import web
+    web.HTML = web.HTML.replace(b"a.focus();s('')", b"e.focus();s('')")
+    home, out = ROOT + "/electron", ROOT + "/field"
+    program = next(name for name in ("Discord", "discord", "electron") if os.path.exists(os.path.join(os.environ["LAB_ELECTRON"], name)))
+    shutil.copytree(os.environ["LAB_ELECTRON"], home, ignore=shutil.ignore_patterns("app.asar", "app", "modules", "build_info.json"))
+    os.makedirs(home + "/resources/app")
+    json.dump({"name": "discord", "desktopName": "discord.desktop", "version": "1.0.0", "main": "main.js"}, open(home + "/resources/app/package.json", "w"))
+    open(home + "/resources/app/main.js", "w").write("const {app, BrowserWindow} = require('electron');\n"
+        f"app.whenReady().then(() => new BrowserWindow({{width: 900, height: 700}}).loadURL('{web.URL}'));\n")
+    run(home + "/" + program, "--no-sandbox", "--disable-gpu", f"--user-data-dir={ROOT}/electron-data")
+    wait(lambda: web.state["v"] is not None, 30); ready("discord")
+    run("python3", HERE + "/field.py", out); wait(lambda: read(out) == ""); ready("org.openkey.Field")
+    log = preedits(); get = lambda: (web.state["v"] or "").replace("\xa0", " ")
+    typed("dd"); wait(lambda: read(out), 2); time.sleep(0.5)
+    if PREEDIT: results.append("boolean true" in read(log))  # the log works
+    for delay, ms in ((0.15, 60), (0.15, 12), (0.3, 60), (0.3, 12), (1, 40), (3, 40)):
+        change(); time.sleep(delay); size, past = len(read(log)), get(); keys, expected = SENTENCES[0]
+        typed(keys, ms); time.sleep(0.8)
+        text = get()[len(past):]; clean = PREEDIT or "boolean true" not in read(log)[size:]
+        results.append(text == expected and clean)
+        if not results[-1]: print("FAIL electron", delay, ms, repr(text), "" if clean else "underlined")
+        change(); time.sleep(0.4)
+
+
+def switch(editor, line):
+    """The first words after Alt+Tab, in the editor and the terminal of VS Code: right and never underlined."""
+    out, log = ROOT + "/field", preedits()
+    run("python3", HERE + "/field.py", out); wait(lambda: read(out) == ""); ready("org.openkey.Field")
 
     for place in ("editor", "terminal"):
         if place == "terminal": tap(29, 41); wait(lambda: read(ROOT + "/tty") is not None); time.sleep(1.5)
@@ -255,7 +288,7 @@ def overview():
 
 
 APPS = {"overview": overview, "arcmenu": overview, "gtk": gtk, "terminal": terminal, "chrome": chrome, "cell": cell, "omnibox": omnibox, "firefox": firefox, "code": code,
-        "code-kitty": lambda: code(True), "switch": lambda: code(switching=True), "writer": writer}
+        "code-kitty": lambda: code(True), "switch": lambda: code(switching=True), "writer": writer, "electron": electron}
 APPS[sys.argv[1]]()
 print(f"{sys.argv[1]}: {sum(results)}/{len(results)}")
 sys.exit(0 if results and all(results) else 1)
