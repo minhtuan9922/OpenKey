@@ -28,8 +28,7 @@ public:
     enum class Kind { Plain, Editor, Terminal, CodeTerminal };
     Client(IBusBus* bus, const char* name, Kind kind = Kind::Plain) : context_(ibus_bus_create_input_context(bus, name)), kind_(kind) {
         require(context_, "Cannot create an input context");
-        const bool surrounding = kind == Kind::Editor || kind == Kind::CodeTerminal;
-        ibus_input_context_set_capabilities(context_, IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_FOCUS | (surrounding ? IBUS_CAP_SURROUNDING_TEXT : 0));
+        offer(kind == Kind::Editor || kind == Kind::CodeTerminal);
         g_signal_connect(context_, "delete-surrounding-text", G_CALLBACK(+[](IBusInputContext*, gint offset, guint count, Client* self) {
             require(offset == -static_cast<gint>(count), "Only text before the cursor may be deleted");
             ++self->deletions;
@@ -62,7 +61,12 @@ public:
         g_signal_connect(context_, "hide-preedit-text", G_CALLBACK(+[](IBusInputContext*, Client* self) { self->preedit.clear(); }), this);
     }
     ~Client() { if (repeating_) g_source_remove(repeating_); ibus_proxy_destroy(IBUS_PROXY(context_)); g_object_unref(context_); }
+    void offer(bool surrounding) {
+        offered_ = surrounding;
+        ibus_input_context_set_capabilities(context_, IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_FOCUS | (surrounding ? IBUS_CAP_SURROUNDING_TEXT : 0));
+    }
     void focus() {
+        if (wakesLate) offer(false);
         ibus_input_context_focus_in(context_);
         settle();
         report();
@@ -71,6 +75,10 @@ public:
     // What the application says about the text before its cursor.
     void report() {
         if (!reporting || (kind_ != Kind::Editor && kind_ != Kind::CodeTerminal)) return;
+        if (!offered_) {
+            if (!typed_) return;
+            offer(true);
+        }
         const auto text = kind_ == Kind::Editor ? document : std::string();
         tell(text);
         const auto old = std::exchange(reported_, text);
@@ -124,6 +132,7 @@ public:
     bool underlined = false;
     bool reporting = true;
     int loseDeletions = 0; // the next ones never arrive
+    bool wakesLate = false; // after focus, VS Code's editor reports only once a key arrived; its terminal does not
     bool repeatsReports = false; // new, old, new, like the editor of VS Code
     gint64 closest = G_MAXINT64; // microseconds between two commits
 private:
@@ -136,11 +145,14 @@ private:
             eraseLast();
         } else if (keyval == IBUS_KEY_Return) document += '\n';
         else if (keyval >= 32 && keyval < 127) document += static_cast<char>(keyval);
+        typed_ = kind_ == Kind::Editor;
         report();
+        typed_ = false;
     }
     IBusInputContext* context_;
     Kind kind_;
     bool nativeDown_ = false;
+    bool offered_ = false, typed_ = false;
     gint64 committedAt_ = 0, reportedAt_ = 0;
     std::string reported_, repeated_;
     guint repeating_ = 0;
@@ -635,6 +647,28 @@ void applicationMemory(IBusBus* bus, Settings& settings) {
     gnome.blur();
     shell.respond();
     returnsTo("terminal.desktop", "Telex", "A dropped choice reached the next application");
+    // VS Code after a change of window: no underline, though it offers its text late.
+    require(settings.set(addon, "{'InputStyle': <'Direct'>}"), "Direct for VS Code");
+    settings.select("openkey");
+    shell.move("code.desktop");
+    for (const auto kind : {Client::Kind::Editor, Client::Kind::CodeTerminal}) {
+        Client code(bus, "gnome-shell", kind);
+        code.wakesLate = true;
+        for (int turn = 0; turn < 2; ++turn) {
+            code.clear();
+            code.focus();
+            require(waitFor([&] { return settings.get(memory, "CurrentApplication") == "gnome:code.desktop"; }), "VS Code not identified");
+            code.type("dda");
+            require(code.preedit.empty(), "The first word after a change of window is underlined");
+            code.type("ng vieejt ");
+            settle(300);
+            code.expect("đang việt ", "", "The first words after a change of window");
+            require(kind == Client::Kind::Editor || code.deletions == 0, "A deletion never reaches the shell");
+            code.blur();
+        }
+    }
+    require(settings.set(addon, "{'InputStyle': <'Preedit'>}"), "Back to Preedit");
+
     // GNOME's search field: named when the overview opens, focused only with its first key.
     const char* overview = "org.gnome.Shell.Overview.desktop";
     const auto modeOf = [&](const char* app) {
