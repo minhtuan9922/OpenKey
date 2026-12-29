@@ -1,5 +1,5 @@
 """Types Vietnamese into one real application and compares what it holds.
-Applications: gtk, terminal, chrome, omnibox, firefox, code, code-kitty, writer, overview, arcmenu, switch.
+Applications: gtk, terminal, chrome, cell, omnibox, firefox, code, code-kitty, writer, overview, arcmenu, switch.
 arcmenu needs LAB_ARCMENU, the directory of that extension; it replaces the overview on the Super key.
 firefox needs LAB_FIREFOX, the program of a build from mozilla.org: the snap cannot run here."""
 import ast, json, os, re, subprocess, sys, time
@@ -86,6 +86,14 @@ def fields(name, web):
         sentences(field, clearing(get), get)
         if field == "textarea": editing(field, clearing(get), get, EDITING + LINES)
         tap(60); time.sleep(0.5)  # F2: next field
+
+
+def cell():
+    """A selected cell of a spreadsheet in Chrome: every text starts with the cell not being edited."""
+    web = browser(); get = lambda: (web.state["v"] or "").replace("\xa0", " ").rstrip("\n")
+    for _ in range(4): tap(60); time.sleep(0.4)
+    def leave(): tap(107); tap(1); tap(1); wait(lambda: get() == "", 2); time.sleep(0.2)
+    sentences("cell", leave, get); editing("cell", leave, get, EDITING[:2] + [("w", "ư"), ("5", "5"), ("aas", "ấ"), ("Ddaf", "Đà"), ("dd<wait>d", "dd")])
 
 
 def omnibox():
@@ -246,7 +254,7 @@ def overview():
     expect("table", [table.get("gnome:" + key) for key in (name, field)], ["openkey-telex", "keyboard-us"])
 
 
-APPS = {"overview": overview, "arcmenu": overview, "gtk": gtk, "terminal": terminal, "chrome": chrome, "omnibox": omnibox, "firefox": firefox, "code": code,
+APPS = {"overview": overview, "arcmenu": overview, "gtk": gtk, "terminal": terminal, "chrome": chrome, "cell": cell, "omnibox": omnibox, "firefox": firefox, "code": code,
         "code-kitty": lambda: code(True), "switch": lambda: code(switching=True), "writer": writer}
 APPS[sys.argv[1]]()
 print(f"{sys.argv[1]}: {sum(results)}/{len(results)}")

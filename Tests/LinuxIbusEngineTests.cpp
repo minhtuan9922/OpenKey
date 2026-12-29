@@ -667,6 +667,23 @@ void applicationMemory(IBusBus* bus, Settings& settings) {
             code.blur();
         }
     }
+    // Chrome: a selected cell of Google Sheets starts editing only at a key press.
+    for (const char* id : {"google-chrome.desktop", "chrome-abcdefgh-Default.desktop"}) {
+        Client chrome(bus, "gnome-shell", Client::Kind::Editor);
+        shell.move(id);
+        chrome.focus();
+        require(waitFor([&] { return settings.get(memory, "CurrentApplication") == std::string("gnome:") + id; }), "Chrome not identified");
+        settings.select("openkey");
+        for (const char* word : {"ddang ", "tieengs "}) {
+            require(!chrome.key(static_cast<guint>(word[0])), "The first letter of a word must reach Chrome as a key");
+            require(chrome.key(static_cast<guint>(word[1])), "The other letters go through the input method");
+            chrome.type(word + 2);
+        }
+        chrome.type("w");
+        settle(300);
+        chrome.expect("đang tiếng ư", "", "Typing in Chrome");
+        chrome.blur();
+    }
     require(settings.set(addon, "{'InputStyle': <'Preedit'>}"), "Back to Preedit");
 
     // GNOME's search field: named when the overview opens, focused only with its first key.

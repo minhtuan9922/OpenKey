@@ -68,7 +68,7 @@ IBus edition only: `python3 scripts/linux-desktop-qa/ibus.py [super tray memory 
 checks the Super key, the tray menu, per-application memory and the search field.
 
 Typing into real applications in a hidden GNOME session, away from the desktop
-(IBus edition; apps: gtk terminal chrome omnibox firefox code code-kitty writer
+(IBus edition; apps: gtk terminal chrome cell omnibox firefox code code-kitty writer
 overview, the search field of the Super key; arcmenu, with LAB_ARCMENU=<its directory>;
 switch, the first words in VS Code after Alt+Tab):
 `bash scripts/linux-ibus-lab/session.sh <ibus-engine-openkey> <app> [Preedit|Direct]`
