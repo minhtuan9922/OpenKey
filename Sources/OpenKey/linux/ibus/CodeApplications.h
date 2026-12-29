@@ -39,4 +39,11 @@ inline bool chromiumApplication(const std::string& id) {
         "chromium", "org.chromium.chromium", "brave", "com.brave.browser", "microsoft-edge", "com.microsoft.edge",
         "vivaldi", "com.vivaldi.vivaldi", "opera", "com.opera.opera"});
 }
+
+// Chromium programs offer their text only once a key was typed after a change of
+// window. The engine learns which others do; these are right from the first word.
+inline bool wakesLate(const std::string& id) {
+    return chromiumApplication(id) || knownApplication(id, {"discord", "com.discordapp.discord", "vesktop", "dev.vencord.vesktop",
+        "slack", "com.slack.slack", "com.anthropic.claude"});
+}
 }

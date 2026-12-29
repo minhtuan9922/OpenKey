@@ -12,7 +12,7 @@ if [[ -z "${LAB_ROOT:-}" ]]; then
     mkdir -p "$root"/{home/.config/glib-2.0/settings,home/.config/openkey,home/.local/share/applications,run,component}
     chmod 700 "$root/run"
     env -i PATH="$PATH" LANG=C.UTF-8 LAB_ROOT="$root" HOME="$root/home" TMPDIR="$root" \
-        ${LAB_ARCMENU:+LAB_ARCMENU="$LAB_ARCMENU"} ${LAB_FIREFOX:+LAB_FIREFOX="$LAB_FIREFOX" MOZ_ENABLE_WAYLAND=1} XDG_RUNTIME_DIR="$root/run" XDG_CONFIG_HOME="$root/home/.config" XDG_DATA_DIRS=/usr/local/share:/usr/share \
+        ${LAB_ARCMENU:+LAB_ARCMENU="$LAB_ARCMENU"} ${LAB_ELECTRON:+LAB_ELECTRON="$LAB_ELECTRON"} ${LAB_FIREFOX:+LAB_FIREFOX="$LAB_FIREFOX" MOZ_ENABLE_WAYLAND=1} XDG_RUNTIME_DIR="$root/run" XDG_CONFIG_HOME="$root/home/.config" XDG_DATA_DIRS=/usr/local/share:/usr/share \
         XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=keyfile NO_AT_BRIDGE=1 LIBGL_ALWAYS_SOFTWARE=1 \
         IBUS_COMPONENT_PATH="$root/component" IBUS_ADDRESS_FILE="$root/ibus-address" \
         dbus-run-session -- bash "${BASH_SOURCE[0]}" "$engine" "$@" 2>"$root/noise.log"
@@ -34,6 +34,7 @@ enable-animations=false
 K
 printf '[Desktop Entry]\nType=Application\nName=Field\nExec=true\n' > "$HOME/.local/share/applications/org.openkey.Field.desktop"
 sed 's/Field/Firefox/' "$HOME/.local/share/applications/org.openkey.Field.desktop" > "$HOME/.local/share/applications/firefox.desktop"
+sed 's/Field/Discord/' "$HOME/.local/share/applications/org.openkey.Field.desktop" > "$HOME/.local/share/applications/discord.desktop"
 printf 'InputStyle=%s\nInputType=Telex\n' "$style" > "$HOME/.config/openkey/ibus.conf"
 [[ "$app" != overview && "$app" != arcmenu ]] || printf 'RememberInputMethodPerApplication=True\nUseGnomeApplicationIdentity=True\n' >> "$HOME/.config/openkey/ibus.conf"
 # The extension under test comes from the source tree, before an installed one.
