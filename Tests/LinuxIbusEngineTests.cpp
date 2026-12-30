@@ -40,6 +40,7 @@ public:
         }), this);
         g_signal_connect(context_, "commit-text", G_CALLBACK(+[](IBusInputContext*, IBusText* text, Client* self) {
             const char* committed = ibus_text_get_text(text);
+            if (self->frozen) { self->held_ += committed; return; }
             const auto now = g_get_monotonic_time();
             self->closest = std::min(self->closest, now - std::exchange(self->committedAt_, now));
             if (self->kind_ == Kind::CodeTerminal && g_utf8_strlen(committed, -1) > 1) require(!self->nativeDown_, "xterm.js drops this commit");
@@ -49,6 +50,7 @@ public:
                 else self->document += *at;
             }
             ++self->commits;
+            self->moveCursor();
             self->report();
         }), this);
         g_signal_connect(context_, "update-preedit-text", G_CALLBACK(+[](IBusInputContext*, IBusText* text, guint cursor, gboolean visible, Client* self) {
@@ -93,6 +95,17 @@ public:
             return G_SOURCE_REMOVE;
         }, this);
     }
+    void moveCursor() { ibus_input_context_set_cursor_location(context_, ++column_, 0, 0, 16); }
+    // An application that hangs takes keys and text only afterwards. Deletions come after its reports.
+    void thaw() {
+        frozen = false;
+        document += std::exchange(held_, {});
+        moveCursor();
+        typed_ = true;
+        report();
+        typed_ = false;
+        settle();
+    }
     void tell(const std::string& text) {
         const auto length = static_cast<guint>(g_utf8_strlen(text.c_str(), -1));
         ibus_input_context_set_surrounding_text(context_, ibus_text_new_from_string(text.c_str()), length, length);
@@ -131,6 +144,7 @@ public:
     int commits = 0, deletions = 0;
     bool underlined = false;
     bool reporting = true;
+    bool frozen = false;
     int loseDeletions = 0; // the next ones never arrive
     bool wakesLate = false; // after focus, VS Code's editor reports only once a key arrived; its terminal does not
     bool repeatsReports = false; // new, old, new, like the editor of VS Code
@@ -141,6 +155,8 @@ private:
         if (!document.empty()) document.pop_back();
     }
     void native(guint keyval) {
+        if (frozen) { held_ += static_cast<char>(keyval); return; }
+        moveCursor();
         if (keyval == IBUS_KEY_BackSpace) {
             eraseLast();
         } else if (keyval == IBUS_KEY_Return) document += '\n';
@@ -156,6 +172,8 @@ private:
     gint64 committedAt_ = 0, reportedAt_ = 0;
     std::string reported_, repeated_;
     guint repeating_ = 0;
+    std::string held_;
+    int column_ = 0;
 };
 
 constexpr const char* addon = "openkey://config/addon";
@@ -664,6 +682,24 @@ void applicationMemory(IBusBus* bus, Settings& settings) {
             settle(300);
             code.expect("đang việt ", "", "The first words after a change of window");
             require(kind == Client::Kind::Editor || code.deletions == 0, "A deletion never reaches the shell");
+            code.blur();
+        }
+    }
+    {   // VS Code hangs. Its editor must not get the DEL characters of a terminal,
+        // and loses them again if it took too long to answer.
+        Client code(bus, "gnome-shell", Client::Kind::Editor);
+        code.wakesLate = true;
+        for (const int hang : {600, 1900}) {
+            code.clear();
+            code.focus();
+            require(waitFor([&] { return settings.get(memory, "CurrentApplication") == "gnome:code.desktop"; }), "VS Code not identified");
+            code.frozen = true;
+            code.type("ddang vieejt ");
+            settle(hang);
+            code.thaw();
+            code.type("nam ");
+            settle(300);
+            code.expect("đang việt nam ", "", "After VS Code hung for " + std::to_string(hang) + " ms");
             code.blur();
         }
     }

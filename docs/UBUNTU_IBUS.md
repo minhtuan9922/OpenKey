@@ -7,7 +7,7 @@ và engine tiếng Việt dùng chung mã với bản Fcitx5. Có hai chế đ�
 ## Cài đặt
 
 ```bash
-sudo apt install ./openkey-ibus_3.1.0~alpha.10-1_amd64.deb
+sudo apt install ./openkey-ibus_3.1.0~alpha.11-1_amd64.deb
 ```
 
 Gói `openkey-ibus` thay thế gói `openkey` (bản Fcitx5), vì hai gói cài cùng
@@ -87,7 +87,7 @@ gõ nhanh. Ngoại lệ là chữ đầu tiên của từ trong Chrome và VS Co
 
 | Ô nhập | Cách sửa |
 | --- | --- |
-| Có surrounding text (GTK, Chrome, LibreOffice, editor VS Code) | Xóa rồi chèn. Lệnh xóa chờ ứng dụng báo lại lần sửa trước, tối đa 500 ms (100 ms nếu ứng dụng đã một lần im lặng), vì GNOME đổi số ký tự ra byte theo nội dung ứng dụng báo gần nhất |
+| Có surrounding text (GTK, Chrome, LibreOffice, editor VS Code) | Xóa rồi chèn. Lệnh xóa chờ ứng dụng báo lại lần sửa trước, tối đa 500 ms (1500 ms nếu ứng dụng đang treo, 100 ms nếu đã một lần im lặng), vì GNOME đổi số ký tự ra byte theo nội dung ứng dụng báo gần nhất |
 | Chrome, Chromium, Edge, Brave, Vivaldi, Opera và ứng dụng web cài từ đó | Như trên, nhưng chữ đầu mỗi từ đi bằng phím gốc. Chrome biến chữ do bộ gõ gửi thành văn bản không có `keydown`, nên trước alpha.9 ô đang chọn của Google Sheets không nhận chữ nếu chưa nhấp đúp |
 | Khai báo là terminal (Ptyxis, GNOME Terminal) | Một lần gửi gồm các ký tự DEL và phần chữ mới |
 | Terminal VS Code, Cursor, VSCodium… | Như trên, sau khi phân biệt với editor: chữ đầu tiên đi bằng phím gốc, chỉ editor báo lại. Từ đầu tiên sau khi vào terminal hiện trễ 150 ms |
@@ -95,14 +95,20 @@ gõ nhanh. Ngoại lệ là chữ đầu tiên của từ trong Chrome và VS Co
 | Không hỗ trợ, hoặc GNOME chưa cho biết ứng dụng | Dùng gạch chân |
 
 GNOME gom các lần gửi theo lượt và chỉ giữ chữ cuối cùng của mỗi lượt, nên hai lần
-gửi luôn cách nhau: chờ ứng dụng báo lại, hoặc 20 ms (terminal 10 ms). Lệnh xóa đôi
+gửi luôn cách nhau: chờ ứng dụng báo lại, hoặc 20 ms. Terminal VS Code phải báo đã nhận lần trước. Lệnh xóa đôi
 khi bị ứng dụng bỏ qua; báo cáo sau đó cho thấy chữ cũ còn nguyên, và engine sửa lại
 tối đa ba lần.
 
+Khi máy giật: ứng dụng còn chạy luôn báo vị trí con trỏ sau mỗi phím. Không có tín hiệu
+đó nghĩa là nó đang treo, và engine chờ tới 1500 ms thay vì đoán. Nếu vẫn nhầm editor VS
+Code là terminal, báo cáo đầu tiên có chữ gửi bằng phím gốc sẽ cho thấy điều đó (terminal
+không bao giờ hiện chữ này), và engine thay các ký tự DEL đã gửi bằng chữ đúng.
+
 Giới hạn:
 
-- Khi máy quá tải và ứng dụng trả lời chậm, vẫn có thể sai một từ. Đo
-  với bốn VS Code chạy cùng lúc, gõ 12 ms mỗi phím: 2 lỗi trong 414 câu.
+- Ứng dụng treo lâu hơn 1500 ms, hoặc nhấn Enter, phím tắt khi nó đang treo, vẫn có thể
+  làm sai một từ. Ứng dụng treo ngay khi vừa nhận focus có thể chưa kịp bật bộ gõ: các
+  phím khi đó không qua OpenKey và hiện nguyên (`dd`).
 - Terminal cần dòng lệnh hiểu DEL là xóa một ký tự (bash, zsh, Claude Code). Trong
   vim chế độ lệnh, SSH tới máy cấu hình lạ hoặc khi nhập mật khẩu (`sudo`), tắt tiếng Việt trước.
 - Terminal chạy trong trang web (Chrome, Firefox) không phân biệt được với ô nhập
@@ -146,7 +152,9 @@ riêng; không đụng tới bộ gõ của phiên đang dùng.
 
 `scripts/linux-ibus-lab/session.sh <engine> <ứng dụng>` gõ vào ứng dụng thật trong một
 phiên GNOME ẩn, có HOME, D-Bus và IBus riêng, nên không đụng tới desktop đang dùng.
-Ứng dụng: `gtk terminal chrome cell omnibox firefox code code-kitty writer overview arcmenu switch electron`
+Ứng dụng: `gtk terminal chrome cell omnibox firefox code code-kitty writer overview arcmenu switch electron` và `lag-gtk lag-terminal
+lag-chrome lag-electron lag-editor lag-code` (tạm dừng ứng dụng, GNOME Shell hoặc engine
+100–800 ms khi đang gõ và sau khi chuyển cửa sổ, rồi ép tải CPU; `lag-code` là terminal VS Code)
 (`electron` cần `LAB_ELECTRON=<thư mục ứng dụng Electron>`, ví dụ
 `~/.config/discord/app-<phiên bản>`; nó chạy trang thử trên một bản sao;
 `cell` mô phỏng ô đang chọn của bảng tính: chỉ nhận chữ sau `keydown`;
@@ -154,6 +162,22 @@ phiên GNOME ẩn, có HOME, D-Bus và IBus riêng, nên không đụng tới de
 dùng extension OpenKey Application Identity trong mã nguồn. Firefox bản
 snap không chạy được trong phiên này: tải bản của mozilla.org và đặt
 `LAB_FIREFOX=<thư mục>/firefox`.
+
+## Kiểm thử máy giật lag (alpha.11, 30/12/2026)
+
+Phiên GNOME ẩn, số câu đúng; chưa thử trên desktop thật.
+
+| Ca | alpha.10 | alpha.11 |
+| --- | --- | --- |
+| `lag-gtk` | 22/24 | 24/24 |
+| `lag-terminal` | 23/24 | 24/24 |
+| `lag-chrome` | 28/34 | 34/34 |
+| `lag-electron` | 24/34 | 34/34 |
+| `lag-editor` | sai ít nhất 15 câu, hết giờ trước khi xong | 34/34 |
+| `lag-code` | 33/34 (câu trượt do kịch bản thử) | 34/34 |
+
+alpha.10 đo một lượt, bắt đầu treo sau 0,1 hoặc 0,3 giây; alpha.11 sau 0,2 hoặc 0,3 giây.
+alpha.10 nhầm editor VS Code là terminal khi máy chậm và chèn ký tự DEL vào văn bản.
 
 ## Nghiệm thu desktop (alpha.10, 29/12/2026)
 

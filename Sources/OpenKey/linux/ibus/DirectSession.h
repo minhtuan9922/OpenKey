@@ -26,6 +26,7 @@ public:
     };
     void configure(const InputSettings& settings) { clear(); word_.configure(settings); }
     bool empty() const { return word_.empty() && settled(); }
+    const std::string& shown() const { return shown_; }
     bool settled() const { return shown_ == target(); }
     bool confirmed() const { return confirmed_; }
     bool deletes() const { return target().compare(0, shown_.size(), shown_) != 0; } // the next edit does
@@ -94,6 +95,25 @@ public:
     }
     // The key just pressed also goes to the application itself.
     void typedNatively(char32_t symbol) { sent(shown_ + utf8(symbol)); }
+    // An editor was taken for a terminal and shows everything sent to it as text,
+    // DEL characters included. The next edit replaces that with what was meant.
+    bool replaceRaw(const std::string& raw) {
+        std::string meant;
+        for (const char ch : raw) {
+            if (ch != '\x7f') { meant += ch; continue; }
+            while (!meant.empty() && continuation(meant.back())) meant.pop_back();
+            if (!meant.empty()) meant.pop_back();
+        }
+        if (!ends(meant, shown_)) return false;
+        finished_.insert(0, meant, 0, meant.size() - shown_.size());
+        shown_ = raw;
+        earlier_.clear();
+        undeleted_.clear();
+        repairs_ = 0;
+        confirmed_ = true;
+        selection_ = false;
+        return true;
+    }
     // The application's text before the cursor. False: the cursor moved, and the
     // word no longer belongs to this session.
     bool report(const std::string& before, bool selection) {

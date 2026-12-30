@@ -1,9 +1,10 @@
 """Types Vietnamese into one real application and compares what it holds.
-Applications: gtk, terminal, chrome, cell, omnibox, firefox, code, code-kitty, writer, overview, arcmenu, switch, electron.
+Applications: gtk, terminal, chrome, cell, omnibox, firefox, code, code-kitty, writer, overview, arcmenu, switch, electron,
+lag-gtk, lag-terminal, lag-chrome, lag-electron, lag-editor, lag-code (the terminal of VS Code): a computer that stutters.
 arcmenu needs LAB_ARCMENU, the directory of that extension; it replaces the overview on the Super key.
 electron needs LAB_ELECTRON, the directory of an unpacked Electron application such as Discord; a copy of it runs a test page.
 firefox needs LAB_FIREFOX, the program of a build from mozilla.org: the snap cannot run here."""
-import ast, json, os, re, shutil, subprocess, sys, time
+import ast, json, os, re, shutil, subprocess, sys, threading, time
 from lab import *
 
 SENTENCES = [("ddang gox tieengs vieejt ", "đang gõ tiếng việt "),
@@ -41,12 +42,55 @@ def clearing(get):
     return clear
 
 
+def lag(name, clear, get, end="", app=None, other=None):
+    """Hangs of the application, the desktop and the engine while typing and right after a change of
+    window, and a busy processor. Counts texts; an underline is allowed, a wrong text is not."""
+    app = app or processes[-1].pid; pids = tree(app)
+    shell, engine = own("gnome-shell"), [p for p in tree(own("ibus-daemon")[0]) if "--ibus\0" in open(f"/proc/{p}/cmdline").read()]
+    assert shell and engine, "nothing to stop"
+
+    def record(label, expected):
+        wait(lambda: get() == expected, 4); actual = get(); results.append(actual == expected)
+        if not results[-1]: print("FAIL lag", name, label, repr(actual))
+
+    for who, stopped, ms in [("application", pids, ms) for ms in (100, 300, 600, 800)] + [("shell", shell, 300), ("engine", engine, 300)]:
+        for start, (keys, expected) in zip((0.1, 0.25, 0.4), SENTENCES):
+            clear(); done = threading.Event()
+
+            def stutter():
+                time.sleep(start)
+                while not done.is_set(): freeze(stopped, ms); time.sleep(0.45)
+            thread = threading.Thread(target=stutter); thread.start()
+            typed(keys, 40); done.set(); thread.join()
+            if end: time.sleep(0.4); typed(end)
+            record(f"{who} stops for {ms} ms", expected)
+    if other:
+        for ms in (100, 200, 300, 500, 800):
+            for pause in (0.2, 0.3):  # sooner, the application may hang before it asks for an input method at all
+                clear(); change(); time.sleep(0.4); change(); time.sleep(pause)
+                thread = threading.Thread(target=freeze, args=(pids, ms)); thread.start(); time.sleep(0.01)
+                typed(SENTENCES[0][0], 60); thread.join()
+                if end: time.sleep(0.5); typed(end)
+                record(f"stops for {ms} ms {pause} s after the change of window", SENTENCES[0][1])
+    burners = [subprocess.Popen(["python3", "-c", "while True: pass"]) for _ in range(os.cpu_count())]
+    processes.extend(burners)
+    try:
+        for ms in (40, 12):
+            for keys, expected in SENTENCES:
+                clear(); typed(keys, ms)
+                if end: time.sleep(0.6); typed(end)
+                record(f"busy processor {ms} ms", expected)
+    finally:
+        for burner in burners: burner.kill()
+
+
 RECORDER = "import sys\nopen(sys.argv[1], 'w').write('READY')\nfor line in sys.stdin: open(sys.argv[1], 'w').write(line)\n"
 
 
 def gtk():
     out = ROOT + "/field"; get = lambda: read(out)
     run("python3", HERE + "/field.py", out); wait(lambda: get() == ""); ready("org.openkey.Field")
+    if LAG: return lag("gtk", clearing(get), get)
     sentences("gtk", clearing(get), get); editing("gtk", clearing(get), get, EDITING + LINES)
 
 
@@ -54,6 +98,7 @@ def terminal():
     out = ROOT + "/tty"; open(ROOT + "/rec.py", "w").write(RECORDER)
     run("python3", HERE + "/terminal.py", "/usr/bin/python3", ROOT + "/rec.py", out)
     wait(lambda: read(out) == "READY"); ready("org.openkey.Field")
+    if LAG: return lag("terminal", lambda: open(out, "w").write("?"), lambda: read(out).rstrip("\n"), "\n")
     sentences("terminal", lambda: open(out, "w").write("?"), lambda: read(out).rstrip("\n"), "\n")
 
 
@@ -65,8 +110,18 @@ def browser(*extra):
     return web
 
 
+def field():
+    """A second window, to change from."""
+    out = ROOT + "/other"; run("python3", HERE + "/field.py", out); wait(lambda: read(out) == ""); ready("org.openkey.Field")
+
+
 def chrome():
-    fields("chrome", browser())
+    web = browser()
+    if LAG:
+        app = processes[-1].pid; field(); change(); time.sleep(0.5)
+        get = lambda: (web.state["v"] or "").replace("\xa0", " ").rstrip("\n")
+        return lag("chrome", clearing(get), get, app=app, other=True)
+    fields("chrome", web)
 
 
 def firefox():
@@ -149,6 +204,12 @@ def code(kitty=False, switching=False):
         tap(29, 2); typed("x")
         if wait(lambda: get(), 1.5): break
     else: raise SystemExit("the editor never took a key")
+    if LAG:
+        app = processes[-1].pid
+        if LAG == "lag-code": tap(29, 41); wait(lambda: read(tty) is not None); time.sleep(1.5)
+        field(); change(); time.sleep(0.5)
+        if LAG == "lag-code": tap(28); time.sleep(0.3)  # drops what ready() typed
+        return lag("terminal of VS Code", forget, line, "\n", app, True) if LAG == "lag-code" else lag("editor", clearing(get), get, "", app, True)
     if switching: return switch(get, line)
     for turn in ("first", "second"):  # the field is told apart again after each focus change
         sentences(f"editor {turn}", clearing(get), get)
@@ -183,8 +244,12 @@ def electron():
         f"app.whenReady().then(() => new BrowserWindow({{width: 900, height: 700}}).loadURL('{web.URL}'));\n")
     run(home + "/" + program, "--no-sandbox", "--disable-gpu", f"--user-data-dir={ROOT}/electron-data")
     wait(lambda: web.state["v"] is not None, 30); ready("discord")
+    app = processes[-1].pid; get = lambda: (web.state["v"] or "").replace("\xa0", " ")
+    if LAG:
+        field(); change(); time.sleep(0.5); plain = lambda: get().rstrip("\n")
+        return lag("electron", clearing(plain), plain, app=app, other=True)
     run("python3", HERE + "/field.py", out); wait(lambda: read(out) == ""); ready("org.openkey.Field")
-    log = preedits(); get = lambda: (web.state["v"] or "").replace("\xa0", " ")
+    log = preedits()
     typed("dd"); wait(lambda: read(out), 2); time.sleep(0.5)
     if PREEDIT: results.append("boolean true" in read(log))  # the log works
     for delay, ms in ((0.15, 60), (0.15, 12), (0.3, 60), (0.3, 12), (1, 40), (3, 40)):
@@ -287,7 +352,9 @@ def overview():
     expect("table", [table.get("gnome:" + key) for key in (name, field)], ["openkey-telex", "keyboard-us"])
 
 
-APPS = {"overview": overview, "arcmenu": overview, "gtk": gtk, "terminal": terminal, "chrome": chrome, "cell": cell, "omnibox": omnibox, "firefox": firefox, "code": code,
+LAG = sys.argv[1] if sys.argv[1].startswith("lag-") else ""
+APPS = {"lag-gtk": gtk, "lag-terminal": terminal, "lag-chrome": chrome, "lag-electron": electron, "lag-editor": code, "lag-code": code,
+        "overview": overview, "arcmenu": overview, "gtk": gtk, "terminal": terminal, "chrome": chrome, "cell": cell, "omnibox": omnibox, "firefox": firefox, "code": code,
         "code-kitty": lambda: code(True), "switch": lambda: code(switching=True), "writer": writer, "electron": electron}
 APPS[sys.argv[1]]()
 print(f"{sys.argv[1]}: {sum(results)}/{len(results)}")
