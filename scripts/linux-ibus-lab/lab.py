@@ -1,5 +1,5 @@
 """Keyboard, focus and settings of the private session started by session.sh."""
-import atexit, os, subprocess, sys, time
+import atexit, os, signal, subprocess, sys, time
 from gi.repository import Gio, GLib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,7 +22,9 @@ CODES.update({" ": 57, "\n": 28, ".": 52, "/": 53, ",": 51, "-": 12, "(": (42, 1
 KEYS = {"<bs>": 14, "<left>": 105, "<right>": 106, "<home>": 102, "<end>": 107, "<all>": (29, 30), "<wait>": None}
 
 
-def raw(code, down): call(RD, session, RD + ".Session", "NotifyKeyboardKeycode", GLib.Variant("(ub)", (code, down)))
+def raw(code, down):  # never waits for the answer: a person keeps typing while the desktop hangs
+    bus.call(RD, session, RD + ".Session", "NotifyKeyboardKeycode", GLib.Variant("(ub)", (code, down)), None, 0, 5000, None, None)
+    bus.flush_sync()
 
 
 def tap(*codes):  # evdev codes, released in reverse order
@@ -74,6 +76,41 @@ atexit.register(lambda: [p.terminate() for p in processes])  # also when a check
 
 def run(*command):
     processes.append(subprocess.Popen(command, stdout=open(ROOT + "/app.log", "a"), stderr=subprocess.STDOUT))
+
+
+def tree(pid):
+    """A process of this lab and everything it started."""
+    parents = {}
+    for entry in filter(str.isdigit, os.listdir("/proc")):
+        try: parents.setdefault(int(open(f"/proc/{entry}/stat").read().rsplit(")", 1)[1].split()[1]), []).append(int(entry))
+        except OSError: pass
+    found = [pid]
+    for parent in found: found += parents.get(parent, [])
+    return found
+
+
+def own(name):
+    """The processes of this lab whose program has this name."""
+    found = []
+    for entry in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if f"LAB_ROOT={ROOT}\0" in open(f"/proc/{entry}/environ").read() and os.readlink(f"/proc/{entry}/exe").split("/")[-1] == name: found.append(int(entry))
+        except OSError: pass
+    return found
+
+
+def freeze(pids, ms):
+    """Stop these processes for a while, as when a computer stutters."""
+    stopped = []
+    try:
+        for pid in pids:
+            try: os.kill(pid, signal.SIGSTOP); stopped.append(pid)
+            except ProcessLookupError: pass
+        time.sleep(ms / 1000)
+    finally:
+        for pid in stopped:
+            try: os.kill(pid, signal.SIGCONT)
+            except ProcessLookupError: pass
 
 
 def focused():

@@ -55,6 +55,10 @@ public:
         drop();
         field_ = Channel::Probe;
         blank_ = mute_ = false;
+        raw_.clear();
+        unread_ = false;
+        native_ = 0;
+        aliveAt_ = 0;
         nativeKeys_.clear();
         application->hotkeys().forget();
         application->enabled(this);
@@ -75,7 +79,25 @@ public:
         std::string before(all, static_cast<const char*>(g_utf8_offset_to_pointer(all, start)));
         // Rich text fields of browsers keep a typed space as a no-break space.
         for (std::size_t at = 0; (at = before.find("\u00a0", at)) != std::string::npos; ++at) before.replace(at, 2, " ");
-        if (channel_ == Channel::CodeTerminal && typing()) return;
+        unread_ = false;
+        if (!raw_.empty()) {
+            // A terminal shows what was sent to it, but never the native first letter.
+            if (before == raw_.substr(native_)) raw_.clear();
+            else if (before.size() >= raw_.size() && !before.compare(before.size() - raw_.size(), raw_.size(), raw_)) {
+                const bool known = direct_.replaceRaw(raw_);
+                raw_.clear();
+                channel_ = field_ = Channel::Surrounding;
+                reportedAt_ = g_get_monotonic_time();
+                if (known) edit(false);
+                return;
+            }
+        }
+        if (channel_ == Channel::CodeTerminal && typing()) {
+            reportedAt_ = g_get_monotonic_time();
+            silent_ = false;
+            edit(false);
+            return;
+        }
         blank_ = before.empty();
         direct_.report(before, cursor != anchor);
         reportedAt_ = g_get_monotonic_time();
@@ -88,6 +110,8 @@ public:
         }
         if (direct_.confirmed()) edit(false);
     }
+    // Applications report the place of the cursor whenever it moves, terminals too.
+    void cursorMoved() { aliveAt_ = g_get_monotonic_time(); }
     void contentType(guint purpose, guint hints) {
         terminal_ = purpose == IBUS_INPUT_PURPOSE_TERMINAL;
         const bool sensitive = purpose == IBUS_INPUT_PURPOSE_PASSWORD || purpose == IBUS_INPUT_PURPOSE_PIN ||
@@ -208,22 +232,18 @@ private:
             if (!starting) return true; // waits for the verdict
             direct_.typedNatively(key.symbol);
             stopWaiting();
-            // A window that just got the focus may be slower to answer.
-            waiting_ = g_timeout_add(reports() ? probeTimeout : wakingTimeout, [](gpointer data) -> gboolean {
-                auto& self = *static_cast<Engine*>(data);
-                self.waiting_ = 0;
-                if (openkey::codeApplication(application->identity())) {
-                    self.channel_ = self.field_ = Channel::CodeTerminal;
-                    self.edit(false);
-                    return G_SOURCE_REMOVE;
-                }
-                // This field keeps silent: finish the word blindly, then underline.
-                self.channel_ = Channel::Surrounding;
-                self.mute_ = true;
-                reporting.erase(application->identity());
-                self.edit(true);
-                return G_SOURCE_REMOVE;
-            }, this);
+            native_ = utf8Length(key.symbol);
+            editedAt_ = g_get_monotonic_time();
+            awaitVerdict();
+            return false;
+        }
+        if (channel_ == Channel::CodeTerminal && !handled && !raw_.empty()) {
+            edit(true);
+            if (!key.shortcut && key.symbol >= 32 && key.symbol != 127) append(raw_, key.symbol);
+            else { // what an editor would hold now is unknown: ask again with the next word
+                raw_.clear();
+                field_ = Channel::Probe;
+            }
             return false;
         }
         // Chrome turns a commit into text without a key press, and a selected cell
@@ -238,6 +258,40 @@ private:
         edit(!handled); // a native key follows: everything before it must be there
         return handled;
     }
+    // The field did not show the first letter in time. Either it never will, or the
+    // application hangs: then it did not move the cursor either.
+    void awaitVerdict() {
+        // A window that just got the focus may be slower to answer.
+        const gint64 timeout = reports() ? probeTimeout : wakingTimeout;
+        const auto now = g_get_monotonic_time();
+        const auto due = answered() ? std::max(editedAt_ + timeout * 1000, aliveAt_ + probeTimeout * 1000) : editedAt_ + frozenTimeout * 1000;
+        if (now < due) {
+            const auto left = static_cast<guint>((due - now) / 1000 + 1);
+            stopWaiting();
+            waiting_ = g_timeout_add(std::min(left, probeStep), [](gpointer data) -> gboolean {
+                auto& self = *static_cast<Engine*>(data);
+                self.waiting_ = 0;
+                self.awaitVerdict();
+                return G_SOURCE_REMOVE;
+            }, this);
+            return;
+        }
+        if (openkey::codeApplication(application->identity())) {
+            channel_ = field_ = Channel::CodeTerminal;
+            raw_ = direct_.shown(); // until a report proves that it is a terminal
+            edit(false);
+            return;
+        }
+        // This field keeps silent: finish the word blindly, then underline.
+        channel_ = Channel::Surrounding;
+        mute_ = true;
+        reporting.erase(application->identity());
+        edit(true);
+    }
+    // Whether the application did anything since the last edit.
+    bool answered() const { return std::max(aliveAt_, reportedAt_) > editedAt_; }
+    static void append(std::string& text, char32_t symbol) { text += wideStringToUtf8(std::wstring(1, static_cast<wchar_t>(symbol))); }
+    static std::size_t utf8Length(char32_t symbol) { std::string text; append(text, symbol); return text.size(); }
     bool terminal() const { return channel_ == Channel::Terminal || channel_ == Channel::CodeTerminal; }
     void edit(bool force) {
         if (channel_ == Channel::Probe && !force) return;
@@ -255,6 +309,8 @@ private:
                 // Chrome turns a single character into a key press without release,
                 // after which xterm.js drops commits. Two more make it plain text.
                 if (channel_ == Channel::CodeTerminal && g_utf8_strlen(text.c_str(), -1) == 1) text = " \x7f" + text;
+                if (channel_ == Channel::CodeTerminal && !raw_.empty()) raw_ += text;
+                unread_ = channel_ == Channel::CodeTerminal;
                 ibus_engine_commit_text(engine_, ibus_text_new_from_string(text.c_str()));
             } else {
                 const auto count = static_cast<gint>(edit.erase);
@@ -267,20 +323,27 @@ private:
     }
     void awaitReport() {
         // Deleting too early damages the text of a busy application; one that
-        // never answers should not keep the user waiting each time.
-        const guint timeout = silent_ ? silentTimeout : confirmationTimeout;
+        // never answers should not keep the user waiting each time. One that did
+        // nothing at all since the edit hangs, and gets more time.
+        const guint timeout = silent_ ? silentTimeout : answered() ? confirmationTimeout : frozenTimeout;
         const auto passed = static_cast<guint>(std::min<gint64>((g_get_monotonic_time() - editedAt_) / 1000, timeout));
         if (passed >= timeout) { silent_ = true; edit(true); return; }
-        wait(timeout - passed);
+        wait(std::min(timeout - passed, probeStep));
     }
     // GNOME passes edits on in batches, and in one batch the last text replaces
     // the others: two edits must not leave together. A report proves that the
     // previous one arrived; otherwise time has to do.
-    guint remainingPause() const {
+    guint remainingPause() {
         const auto left = [](gint64 since, guint pause) {
             const auto passed = (g_get_monotonic_time() - since) / 1000;
             return passed < pause ? pause - static_cast<guint>(passed) : 0;
         };
+        if (channel_ == Channel::CodeTerminal && unread_) {
+            // xterm.js loses text when several commits reach it at once, as after a hang.
+            const auto rest = left(editedAt_, silent_ ? silentTimeout : answered() ? confirmationTimeout : frozenTimeout);
+            if (rest) return std::min(rest, probeStep);
+            silent_ = true;
+        }
         if (terminal()) return left(editedAt_, terminalGap);
         if (!direct_.confirmed()) return left(editedAt_, insertionGap);
         // VS Code repeats an old report right after the new one, and a deletion
@@ -310,11 +373,13 @@ private:
         direct_.clear();
     }
     static constexpr guint confirmationTimeout = 500; // ms
+    static constexpr guint frozenTimeout = 1500;
+    static constexpr guint probeStep = 50;
     static constexpr guint silentTimeout = 100;
     static constexpr guint probeTimeout = 150;
     static constexpr guint wakingTimeout = 250;
     static constexpr guint insertionGap = 20;
-    static constexpr guint terminalGap = 10;
+    static constexpr guint terminalGap = 20;
     static constexpr guint reportsSettle = 4;
     static bool modifier(guint keyval) {
         return (keyval >= IBUS_KEY_Shift_L && keyval <= IBUS_KEY_Hyper_R) ||
@@ -393,6 +458,10 @@ private:
     guint waiting_ = 0;
     bool silent_ = false; // the last wait for a report was in vain
     gint64 editedAt_ = 0;
+    gint64 aliveAt_ = 0;     // the cursor moved
+    bool unread_ = false;    // VS Code's terminal has not shown the last commit yet
+    std::string raw_;        // all that went to a supposed terminal, while in doubt
+    std::size_t native_ = 0; // bytes of the native letter in front of it
     gint64 reportedAt_ = 0;
     bool terminal_ = false;
     std::string program_;
@@ -437,6 +506,10 @@ static void openkey_engine_class_init(OpenkeyEngineClass* type) {
     engine->set_surrounding_text = [](IBusEngine* e, IBusText* text, guint cursor, guint anchor) {
         IBUS_ENGINE_CLASS(openkey_engine_parent_class)->set_surrounding_text(e, text, cursor, anchor);
         engineOf(e).surrounding(text, cursor, anchor);
+    };
+    engine->set_cursor_location = [](IBusEngine* e, gint x, gint y, gint w, gint h) {
+        IBUS_ENGINE_CLASS(openkey_engine_parent_class)->set_cursor_location(e, x, y, w, h);
+        engineOf(e).cursorMoved();
     };
     engine->property_activate = [](IBusEngine* e, const gchar* name, guint state) { engineOf(e).activate(name, state); };
 }

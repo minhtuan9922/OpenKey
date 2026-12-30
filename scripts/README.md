@@ -71,7 +71,8 @@ Typing into real applications in a hidden GNOME session, away from the desktop
 (IBus edition; apps: gtk terminal chrome cell omnibox firefox code code-kitty writer
 overview, the search field of the Super key; arcmenu, with LAB_ARCMENU=<its directory>;
 switch, the first words in VS Code after Alt+Tab; electron, the same with
-LAB_ELECTRON=<directory of an Electron application>):
+LAB_ELECTRON=<directory of an Electron application>; lag-gtk lag-terminal lag-chrome
+lag-electron lag-editor lag-code, a computer that stutters):
 `bash scripts/linux-ibus-lab/session.sh <ibus-engine-openkey> <app> [Preedit|Direct]`
 
 It builds/tests addon + service + settings, packages the GNOME extension,
