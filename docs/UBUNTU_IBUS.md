@@ -159,13 +159,14 @@ lag-chrome lag-electron lag-editor lag-code` (tạm dừng ứng dụng, GNOME S
 `~/.config/discord/app-<phiên bản>`; nó chạy trang thử trên một bản sao;
 `cell` mô phỏng ô đang chọn của bảng tính: chỉ nhận chữ sau `keydown`;
 `arcmenu` cần `LAB_ARCMENU=<thư mục extension ArcMenu>`). Phiên này
-dùng extension OpenKey Application Identity trong mã nguồn. Firefox bản
-snap không chạy được trong phiên này: tải bản của mozilla.org và đặt
-`LAB_FIREFOX=<thư mục>/firefox`.
+dùng extension OpenKey Application Identity trong mã nguồn. `firefox`
+cần `LAB_FIREFOX=<đường dẫn tới chương trình>`: bản snap dùng
+`/snap/firefox/current/usr/lib/firefox/firefox` (không phải `/usr/bin/firefox`),
+hoặc bản tải từ mozilla.org.
 
 ## Kiểm thử máy giật lag (alpha.11, 30/12/2026)
 
-Phiên GNOME ẩn, số câu đúng; chưa thử trên desktop thật.
+Phiên GNOME ẩn, số câu đúng; các ca này chưa chạy trên desktop thật.
 
 | Ca | alpha.10 | alpha.11 |
 | --- | --- | --- |
@@ -178,6 +179,24 @@ Phiên GNOME ẩn, số câu đúng; chưa thử trên desktop thật.
 
 alpha.10 đo một lượt, bắt đầu treo sau 0,1 hoặc 0,3 giây; alpha.11 sau 0,2 hoặc 0,3 giây.
 alpha.10 nhầm editor VS Code là terminal khi máy chậm và chèn ký tự DEL vào văn bản.
+
+## Nghiệm thu desktop (alpha.11, 31/12/2026)
+
+GNOME Wayland, chế độ Direct, ydotool, `scripts/linux-desktop-qa/ibus.py`:
+
+| Phần | Lượt 1 | Lượt 2 |
+| --- | --- | --- |
+| `super` | 4/5 | 15/15 |
+| `tray` | 10/10 | không chạy lại |
+| `memory` | 7/7 | 7/7 |
+| `overview` (ô tìm kiếm của GNOME) | 10/15 | 15/15 |
+
+Năm câu `overview` trượt do kịch bản: `memory` chạy trước để Text Editor ở kiểu VNI. Đã
+sửa kịch bản trước lượt 2. Câu `super` trượt là một lần đọc Text Editor về trống, như ở
+alpha.2 và alpha.7; chưa rõ nguyên nhân, không lặp lại ở lượt 2 và 60 lần trong phiên ẩn.
+
+Phiên GNOME ẩn, chạy ở cả Direct và Preedit: `firefox` 66/66 (bản snap 162), `writer` 9/9,
+`overview` 38/38.
 
 ## Nghiệm thu desktop (alpha.10, 29/12/2026)
 
@@ -260,6 +279,9 @@ diện ứng dụng GNOME**, cùng extension `openkey-app-identity` đi kèm gó
 - Nếu tiêu điểm bị lấy đi khi từ còn gạch chân (cửa sổ khác tự bật lên), ứng dụng
   GTK, Firefox và LibreOffice bỏ từ đó. Alt+Tab không bị. Từ alpha.2, bấm
   Ctrl/Alt/Super chốt từ trước nên mở Overview bằng Super không làm mất từ.
+- Ô tìm kiếm GNOME: vừa bấm Super mà chưa gõ chữ nào thì phím chuyển Việt/Anh chưa có
+  tác dụng (đo trên alpha.11 với `Control+space` và `Control+Shift`), vì ô chỉ nhận
+  tiêu điểm từ phím đầu tiên. Gõ một chữ rồi bấm phím chuyển; ô nhớ chế độ đó.
 - Ô tìm kiếm GNOME: nếu đóng nó khi chữ còn được bôi chọn (`Ctrl+A`), lần tìm sau
   mất một chữ ở từ đầu. Đây là lỗi của GNOME Shell 50, gõ tiếng Anh cũng bị.
 - GNOME giữ nguồn nhập, có thể riêng cho từng cửa sổ (`per-window`). Tray và giao

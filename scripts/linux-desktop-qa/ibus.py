@@ -145,7 +145,8 @@ def overview():
     """The search field of the Super key keeps its own mode, apart from the application behind."""
     configure(ADDON, InputType="Telex", RememberInputMethodPerApplication="True", UseGnomeApplicationIdentity="True")
     target = editor()
-    identified(EDITOR); qa.im_set(True); time.sleep(0.5)
+    # The memory case leaves the Editor on VNI, which comes back with its focus.
+    identified(EDITOR); qa.im_set(True); configure(ADDON, InputType="Telex"); time.sleep(0.5)
     vietnamese = lambda: qa.ibus_call("CurrentInputMethod") == "('openkey',)"
 
     def enter():
