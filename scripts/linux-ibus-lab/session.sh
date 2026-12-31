@@ -37,6 +37,7 @@ sed 's/Field/Firefox/' "$HOME/.local/share/applications/org.openkey.Field.deskto
 sed 's/Field/Discord/' "$HOME/.local/share/applications/org.openkey.Field.desktop" > "$HOME/.local/share/applications/discord.desktop"
 printf 'InputStyle=%s\nInputType=Telex\n' "$style" > "$HOME/.config/openkey/ibus.conf"
 [[ "$app" != overview && "$app" != arcmenu ]] || printf 'RememberInputMethodPerApplication=True\nUseGnomeApplicationIdentity=True\n' >> "$HOME/.config/openkey/ibus.conf"
+[[ "$app" != overview && "$app" != arcmenu ]] || printf 'TriggerKeys=Control+space Control+Shift_L\n' > "$HOME/.config/openkey/ibus-hotkeys.conf"
 # The extension under test comes from the source tree, before an installed one.
 mkdir -p "$HOME/.local/share/gnome-shell/extensions"
 cp -r "$here/../../tools/gnome-app-identity" "$HOME/.local/share/gnome-shell/extensions/openkey-app-identity@openkey.local"

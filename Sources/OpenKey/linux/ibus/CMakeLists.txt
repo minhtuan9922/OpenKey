@@ -28,4 +28,10 @@ if(OPENKEY_BUILD_SMOKE_TESTS)
     add_test(NAME openkey_ibus_engine_tests COMMAND "${OPENKEY_IBUS_BASH}" "${PROJECT_SOURCE_DIR}/Tests/RunIbusTests.sh"
         $<TARGET_FILE:ibus-engine-openkey> $<TARGET_FILE:openkey_ibus_engine_tests>)
     set_tests_properties(openkey_ibus_engine_tests PROPERTIES TIMEOUT 90)
+    find_program(OPENKEY_GNOME_NODE node)
+    if(OPENKEY_GNOME_NODE)
+        add_test(NAME openkey_gnome_extension_tests COMMAND "${OPENKEY_GNOME_NODE}"
+            "${PROJECT_SOURCE_DIR}/Tests/LinuxGnomeExtensionTests.mjs")
+        set_tests_properties(openkey_gnome_extension_tests PROPERTIES TIMEOUT 20)
+    endif()
 endif()

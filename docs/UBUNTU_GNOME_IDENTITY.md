@@ -42,7 +42,12 @@ nhớ đang focus. Không dùng tên/tiêu đề cửa sổ làm khóa.
 Trong GNOME Shell, đọc cửa sổ đang focus qua Meta.Display và tìm Shell.App
 qua WindowTracker. Chỉ lấy desktop app ID dạng `code.desktop`,
 `google-chrome.desktop`; ID dạng `window:123`, đường dẫn hoặc dữ liệu lạ bị
-bỏ. Không đọc/gửi tiêu đề, PID, URL, phím hoặc nội dung gõ.
+bỏ. Không đọc/gửi tiêu đề, PID, URL hoặc nội dung gõ.
+
+Từ bản IBus alpha.12, khi ô tìm kiếm của phím Super mở mà chưa có chữ, extension gọi
+`SearchKey(keyval: u, state: u, release: b)` của `org.openkey.IBus` để phím chuyển
+Việt/Anh có tác dụng. Chỉ gửi phím bổ trợ, phím chức năng, phím cách và tổ hợp có
+Ctrl/Alt/Super; không gửi chữ, số hay phím nào khi cửa sổ khác đang có focus.
 
 Endpoint trên session bus, tên có sẵn **org.gnome.Shell**:
 
