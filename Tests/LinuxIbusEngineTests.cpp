@@ -783,6 +783,30 @@ void applicationMemory(IBusBus* bus, Settings& settings) {
     returnsTo("terminal.desktop", "Telex", "The mode of the search field leaked to the application");
     shell.move(overview);
     require(waitFor([&] { return settings.method() == "keyboard-us"; }), "The search field must return to English before its first key");
+    // The switching key in the empty search field comes from the extension.
+    const auto searchKey = [&](guint keyval, guint state, bool release) {
+        settings.call("SearchKey", g_variant_new("(uub)", keyval, state, release));
+    };
+    searchKey('a', IBUS_CONTROL_MASK, false);
+    require(settings.method() == "keyboard-us", "Another shortcut must not switch");
+    searchKey(IBUS_KEY_space, IBUS_CONTROL_MASK, false);
+    searchKey(IBUS_KEY_space, IBUS_CONTROL_MASK, true);
+    require(modeOf(overview) == "openkey-telex", "The switching key must turn the search field Vietnamese");
+    searchKey(IBUS_KEY_space, IBUS_CONTROL_MASK, false);
+    require(modeOf(overview) == "keyboard-us" && modeOf("terminal.desktop") == "openkey-telex",
+        "The switching key must turn only the search field English");
+    returnsTo("terminal.desktop", "Telex", "The switching key of the search field leaked to the application");
+    // Pressed before the search field was identified.
+    shell.slow = true;
+    shell.move(overview);
+    searchKey(IBUS_KEY_space, IBUS_CONTROL_MASK, false);
+    shell.slow = false;
+    shell.respond();
+    settle();
+    require(modeOf(overview) == "openkey-telex" && modeOf("terminal.desktop") == "openkey-telex",
+        "An early switching key must start from the mode of the search field");
+    settings.select("keyboard-us");
+    require(modeOf(overview) == "keyboard-us", "The search field must be English again");
     // Closed over a window without a text field: a choice belongs to that window.
     shell.move("viewer.desktop");
     settle();

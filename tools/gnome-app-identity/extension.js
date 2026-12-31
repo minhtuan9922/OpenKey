@@ -1,9 +1,10 @@
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {FocusState, OVERVIEW_ID} from './focusState.js';
+import {FocusState, OVERVIEW_ID, isShortcut} from './focusState.js';
 import {XML} from './protocol.js';
 
 export default class OpenKeyAppIdentity extends Extension {
@@ -23,6 +24,8 @@ export default class OpenKeyAppIdentity extends Extension {
                 if (this._searching() !== (this._state.appId === OVERVIEW_ID))
                     this._refresh(true);
             });
+            // The search field reaches the input method only with its first letter.
+            this._connect(global.stage, 'captured-event', (_stage, event) => this._shortcut(event));
             this._refresh(true);
         } catch (error) {
             this.disable();
@@ -42,6 +45,19 @@ export default class OpenKeyAppIdentity extends Extension {
         // ArcMenu, which can take over the Super key.
         const menus = Main.extensionManager?.lookup('arcmenu@arcmenu.com')?.stateObj?.menuControllers;
         return menus?.some(menu => menu.menuButton?.isOpen || menu._runnerMenu?.isOpen) ?? false;
+    }
+    // Before that letter, pass shortcuts on, so that the switching key works. Never what is typed.
+    _shortcut(event) {
+        const type = event.type(), release = type === Clutter.EventType.KEY_RELEASE;
+        if ((release || type === Clutter.EventType.KEY_PRESS) && this._searching() &&
+            !(global.stage.get_key_focus() instanceof Clutter.Text) && isShortcut(event.get_key_symbol(), event.get_state())) {
+            Gio.DBus.session.call('org.openkey.IBus', '/controller', 'org.openkey.IBus.Controller1', 'SearchKey',
+                new GLib.Variant('(uub)', [event.get_key_symbol(), event.get_state(), release]), null,
+                Gio.DBusCallFlags.NO_AUTO_START, 500, null, (bus, result) => {
+                    try { bus.call_finish(result); } catch { /* another edition of OpenKey, or none */ }
+                });
+        }
+        return Clutter.EVENT_PROPAGATE;
     }
     _refresh(emit) {
         const unavailable = Main.sessionMode.isLocked || Main.sessionMode.isGreeter || !Main.sessionMode.hasWindows;

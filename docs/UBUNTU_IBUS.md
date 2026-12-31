@@ -7,7 +7,7 @@ và engine tiếng Việt dùng chung mã với bản Fcitx5. Có hai chế đ�
 ## Cài đặt
 
 ```bash
-sudo apt install ./openkey-ibus_3.1.0~alpha.11-1_amd64.deb
+sudo apt install ./openkey-ibus_3.1.0~alpha.12-1_amd64.deb
 ```
 
 Gói `openkey-ibus` thay thế gói `openkey` (bản Fcitx5), vì hai gói cài cùng
@@ -269,6 +269,9 @@ diện ứng dụng GNOME**, cùng extension `openkey-app-identity` đi kèm gó
   trong danh sách là "Ô tìm kiếm GNOME (phím Super)". Lần đầu mở, ô này lấy chế độ
   đang dùng; đổi chế độ trước hoặc trong khi gõ chỉ đổi của ô tìm kiếm. Sau khi
   nâng cấp cần đăng xuất rồi đăng nhập lại để GNOME nạp extension mới.
+- Từ alpha.12, phím chuyển Việt/Anh có tác dụng ngay khi ô tìm kiếm còn trống. Lúc đó
+  GNOME chưa đưa phím nào tới bộ gõ, nên extension chuyển cho OpenKey phím bổ trợ, phím
+  chức năng, phím cách và tổ hợp có Ctrl/Alt/Super; không chuyển chữ và số được gõ.
 
 ## Giới hạn đã biết
 
@@ -279,9 +282,6 @@ diện ứng dụng GNOME**, cùng extension `openkey-app-identity` đi kèm gó
 - Nếu tiêu điểm bị lấy đi khi từ còn gạch chân (cửa sổ khác tự bật lên), ứng dụng
   GTK, Firefox và LibreOffice bỏ từ đó. Alt+Tab không bị. Từ alpha.2, bấm
   Ctrl/Alt/Super chốt từ trước nên mở Overview bằng Super không làm mất từ.
-- Ô tìm kiếm GNOME: vừa bấm Super mà chưa gõ chữ nào thì phím chuyển Việt/Anh chưa có
-  tác dụng (đo trên alpha.11 với `Control+space` và `Control+Shift`), vì ô chỉ nhận
-  tiêu điểm từ phím đầu tiên. Gõ một chữ rồi bấm phím chuyển; ô nhớ chế độ đó.
 - Ô tìm kiếm GNOME: nếu đóng nó khi chữ còn được bôi chọn (`Ctrl+A`), lần tìm sau
   mất một chữ ở từ đầu. Đây là lỗi của GNOME Shell 50, gõ tiếng Anh cũng bị.
 - GNOME giữ nguồn nhập, có thể riêng cho từng cửa sổ (`per-window`). Tray và giao

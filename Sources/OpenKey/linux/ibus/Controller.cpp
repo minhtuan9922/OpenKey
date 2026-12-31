@@ -7,6 +7,7 @@ constexpr const char* introspection = R"xml(<node><interface name="org.openkey.I
 <method name="SetConfig"><arg type="s" direction="in"/><arg type="v" direction="in"/></method>
 <method name="State"><arg type="i" direction="out"/></method>
 <method name="CurrentInputMethod"><arg type="s" direction="out"/></method>
+<method name="SearchKey"><arg type="u" direction="in"/><arg type="u" direction="in"/><arg type="b" direction="in"/></method>
 <method name="SetCurrentIM"><arg type="s" direction="in"/></method>
 <method name="CurrentInputMethodGroup"><arg type="s" direction="out"/></method>
 <method name="InputMethodGroupInfo"><arg type="s" direction="in"/><arg type="s" direction="out"/><arg type="a(ss)" direction="out"/></method>
@@ -186,6 +187,14 @@ void Controller::called(GDBusConnection*, const char*, const char*, const char*,
     const auto invalid = [&](const char* message) {
         g_dbus_method_invocation_return_error(invocation, G_DBUS_ERROR, G_DBUS_ERROR_INVALID_ARGS, "%s", message);
     };
+    if (method == "SearchKey") {
+        guint32 keyval = 0, state = 0;
+        gboolean release = FALSE;
+        g_variant_get(parameters, "(uub)", &keyval, &state, &release);
+        app.searchKey(keyval, state, release);
+        g_dbus_method_invocation_return_value(invocation, nullptr);
+        return;
+    }
     if (g_variant_n_children(parameters)) g_variant_get_child(parameters, 0, "&s", &argument);
     if (method == "GetConfig") self.getConfig(argument, invocation);
     else if (method == "SetConfig") {

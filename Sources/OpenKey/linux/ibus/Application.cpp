@@ -149,6 +149,14 @@ void Application::setVietnamese(bool on) {
     }
     rememberChoice();
 }
+void Application::searchKey(guint keyval, guint state, bool release) {
+    if (focused_ || !engaged()) return;
+    // The search field may not be identified yet: switch its mode, not that of the application behind.
+    if (remembersBridge() && lastKey_ != overviewKey) { gnome_.cancel(); restoreFor(overviewKey); }
+    const auto action = hotkeys_.event(keyval, state, release);
+    if (action != Hotkeys::Action::None)
+        setVietnamese(action == Hotkeys::Action::Activate || (action == Hotkeys::Action::Toggle && !vietnamese_));
+}
 bool Application::patchSettings(const KeyValues& changes) {
     auto next = settings_;
     if (!next.patch(changes)) return false;

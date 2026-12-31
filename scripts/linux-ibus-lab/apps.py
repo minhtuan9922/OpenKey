@@ -337,6 +337,13 @@ def overview():
         return get()
 
     enter(); expect("starts like the application", mode(), "openkey")
+    for combo in ((29, 57), (29, 42)):  # Control+space and Control+Shift, before the first letter
+        for wanted in ("keyboard-us", "openkey"):
+            tap(*combo); time.sleep(0.4); expect(f"switching key {combo}", mode(), wanted)
+    tap(29, 42); time.sleep(0.4); expect("English by key", search("tieengs"), "tieengs")
+    expect("the key left the application alone", mode(), "openkey")
+    enter(); expect("English kept", mode(), "keyboard-us")
+    tap(29, 57); time.sleep(0.4); expect("Vietnamese by key", search("tieengs vieejt"), "tiếng việt"); enter()
     choose("keyboard-us"); expect("English", search("tieengs vieejt"), "tieengs vieejt")
     expect("the application stays Vietnamese", mode(), "openkey")
     clearing(get)(); typed("tieengs "); time.sleep(0.4); expect("typing in the application", get(), "tiếng ")

@@ -48,6 +48,8 @@ public:
 
     // User choices; both are remembered for the focused application.
     void setVietnamese(bool on);
+    // A shortcut pressed in GNOME's search field while it is still empty: no engine sees it.
+    void searchKey(guint keyval, guint state, bool release);
     bool patchSettings(const KeyValues& changes);
 
     bool setHotkeys(const std::map<std::string, Hotkeys::Keys>& changes);
